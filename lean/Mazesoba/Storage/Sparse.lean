@@ -1,4 +1,5 @@
 import Mazesoba.Storage.Extrema
+import Mazesoba.Storage.Edit
 
 namespace Mazesoba.Storage
 
@@ -62,6 +63,39 @@ def best (z : Sparse p w) (side : Side) : Option (Option Row) :=
 theorem best_ok (h : z.OK) (side : Side) : z.best side = some (Rows.top side z.rows) :=
   Tree.extreme_ok (degree p w) (pad p) h.root h.count side
 
+def capacity (p : Policy) (w : Width) := 2*p.kind.degree w - p.kind.sep
+
+theorem capacity_range (p : Policy) (w : Width) :
+    2 ≤ capacity p w ∧ capacity p w < 64 := by
+  obtain ⟨_, lo, hi, pad⟩ := p.kind.geometry w
+  unfold capacity
+  omega
+
+/-- A single leaf executes the column edit directly. For a deeper tree
+the in-order tape uses the equation proved for every local node edit. -/
+def addRow (z : Sparse p w) (i : Nat) (x : Row) :=
+  if z.root.height = 0 ∧ z.rows.length < capacity p w then
+    Node.insert p w (capacity p w) i x z.rows (fun _ => ⟨0, 0⟩)
+  else Rows.addAt i x z.rows
+
+def dropRow (z : Sparse p w) (i : Nat) (endpoint : Bool) :=
+  if z.root.height = 0 ∧ z.rows.length ≤ capacity p w then
+    Node.erase p w endpoint (capacity p w) i z.rows (fun _ => ⟨0, 0⟩)
+  else z.rows.eraseIdx i
+
+theorem add_row (le : i ≤ z.rows.length) (x : Row) : z.addRow i x = Rows.addAt i x z.rows := by
+  rw [addRow]
+  split
+  next h => exact Node.insert_ok _ _ _ _ (capacity_range ..).1 le h.2
+  · rfl
+
+theorem drop_row (live : i < z.rows.length) (endpoint : Bool) :
+    z.dropRow i endpoint = z.rows.eraseIdx i := by
+  rw [dropRow]
+  split
+  next h => exact Node.erase_ok _ _ _ _ (capacity_range ..).1 live h.2
+  · rfl
+
 /-- A hit keeps the stored row. Only a miss invokes the level allocator
 in the caller, which supplies the missing row's slot. -/
 def put (z : Sparse p w) (x : Row) : Option (Sparse p w) :=
@@ -70,7 +104,7 @@ def put (z : Sparse p w) (x : Row) : Option (Sparse p w) :=
   | some i =>
     let hit := (Rows.exactAt x.key i z.rows).isSome
     (z.root.put i hit).map fun root =>
-      ⟨root, if hit then z.rows else Rows.addAt i x z.rows⟩
+      ⟨root, if hit then z.rows else z.addRow i x⟩
 
 def write (x : Row) (xs : Rows) :=
   if x.key ∈ Rows.keys xs then xs else Rows.insert x xs
@@ -90,7 +124,7 @@ theorem put_ok (h : z.OK) (bound : x.key < 2^w.bits) :
     have perm := Rows.insert_perm x z.rows
     refine ⟨⟨u, Rows.insert x z.rows⟩, ?_, ⟨ok, ?_, Rows.insert_strict h.sorted miss, ?_⟩,
       by simp [write, miss], cost⟩
-    · simp [eq, Rows.insert]
+    · simp [eq, Rows.insert, add_row le]
     · rw [← perm.length_eq, List.length_cons, length, size]; rfl
     · intro a ha
       rcases List.mem_cons.mp (perm.mem_iff.mpr ha) with rfl | mem
@@ -107,23 +141,23 @@ theorem put_ok (h : z.OK) (bound : x.key < 2^w.bits) :
     exact ⟨⟨u, z.rows⟩, by simp [eq], ⟨ok, by simpa [size, Tree.added] using length,
       h.sorted, h.keys⟩, by simp [write, hit], cost⟩
 
-def removeAt (z : Sparse p w) (i : Nat) :=
-  (z.root.remove i).map fun root => Sparse.mk (p := p) (w := w) root (z.rows.eraseIdx i)
+def removeAt (z : Sparse p w) (i : Nat) (endpoint : Bool) :=
+  (z.root.remove i).map fun root => Sparse.mk (p := p) (w := w) root (z.dropRow i endpoint)
 
 def erase (z : Sparse p w) (key : Nat) : Option (Sparse p w) :=
-  (z.lower key).bind (fun i => if (Rows.exactAt key i z.rows).isSome then z.removeAt i else none)
+  (z.lower key).bind (fun i => if (Rows.exactAt key i z.rows).isSome then z.removeAt i false else none)
 
 def pop (z : Sparse p w) (side : Side) :=
-  z.removeAt (if side = .buy then z.rows.length-1 else 0)
+  z.removeAt (if side = .buy then z.rows.length-1 else 0) true
 
-theorem remove_ok (h : z.OK) (live : z.rows[i]? = some x) :
-    ∃ out, z.removeAt i = some out ∧ out.OK ∧ out.rows = Rows.erase x.key z.rows ∧
+theorem remove_ok {endpoint : Bool} (h : z.OK) (live : z.rows[i]? = some x) :
+    ∃ out, z.removeAt i endpoint = some out ∧ out.OK ∧ out.rows = Rows.erase x.key z.rows ∧
       out.root.shape.nodes ≤ z.root.shape.nodes := by
   have lt := (List.getElem?_eq_some_iff.mp live).choose
   obtain ⟨u, eq, good, len, cost⟩ :=
     Tree.Root.remove_ok (degree p w) (pad p) h.root (i := i) (by rwa [← h.count])
   have sub := List.eraseIdx_sublist z.rows i
-  refine ⟨⟨u, z.rows.eraseIdx i⟩, by simp [removeAt, eq], ⟨good, ?_,
+  refine ⟨⟨u, z.rows.eraseIdx i⟩, by simp [removeAt, eq, drop_row lt], ⟨good, ?_,
     List.Pairwise.sublist (sub.map _) h.sorted, fun a ha => h.keys a (sub.subset ha)⟩,
     Rows.erase_at h.sorted live, cost⟩
   change (z.rows.eraseIdx i).length = u.size
