@@ -18,7 +18,8 @@ opt into grouped probes and decide when to prefetch. Both small public traces
 favored linear probing without hints. Large synthetic workloads showed benefits
 from grouping with a backlog. Recheck that choice on production logs for the
 target instrument and CPU. The [refinement arguments](semantics.md) are written
-in prose. Formal Lean proofs remain future work.
+in prose. Lean proofs for the index algorithms are scheduled for
+[phases 5 and 6](lean-proof-plan.md#phase-5-refine-the-default-implementation).
 
 ## Contracts
 

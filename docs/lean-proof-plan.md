@@ -1,9 +1,12 @@
 # Lean verification plan
 
-At [69bde36](https://github.com/wineway/mazesoba/tree/69bde3675eb86104fa96da4f115ebbb77f8dd5de)
-the repository has [mathematical semantics](semantics.md),
-an [executable C++ reference](../tests/reference.hpp) and tests. No Lean theorems
-have been checked yet.
+**Phases 0 through 4 are complete.** The
+[verification report](lean-verification.md) lists the checked statements,
+source revisions, reproduction commands and remaining assumptions. Phases 5
+and 6 are open. The baseline at
+[69bde36](https://github.com/wineway/mazesoba/tree/69bde3675eb86104fa96da4f115ebbb77f8dd5de)
+provided the [mathematical semantics](semantics.md),
+[executable C++ reference](../tests/reference.hpp) and C++ tests.
 
 **First milestone.** Prove the observable behavior of a single book for every
 finite log of GTC limits and cancellations. Include full books, malformed
@@ -32,7 +35,7 @@ Add a [Lake](https://lean-lang.org/doc/reference/latest/Build-Tools-and-Distribu
 package under `lean/` with an exact release in `lean-toolchain`, a
 `lakefile.toml` and a root import `Mazesoba.lean`. Start with Lean and Std.
 Keep the executable test driver separate from the definitions and proofs.
-Proposed module names below are relative to `lean/Mazesoba/`.
+Module names below are relative to [`lean/Mazesoba/`](../lean/Mazesoba/).
 
 - **`Types.lean`.** Mirror [public fields](../include/mazesoba/types.hpp).
   Keep price and quantity distinct, in already scaled integer units. Let
@@ -313,7 +316,9 @@ tables and CPU targets is needed.
   the exact source revision, toolchain and remaining assumptions for each
   completed phase.
 
-**First pull request.** Deliver phases 0-1 with the five-command example,
-`empty_wf` and the exact transition comparison. The next review can then
-focus on the allocation formula, `capacity_iff` and `step_iff_legal` before
-any index model enters the proof.
+## Next milestone
+
+Start [phase 5](#phase-5-refine-the-default-implementation)
+from the checked `step_iff_legal` and `checkpoint_history` contracts. Keep
+the representation assumptions explicit until the pool, ID and price indexes
+have each discharged them.

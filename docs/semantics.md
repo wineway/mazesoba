@@ -292,5 +292,7 @@ boundary. After recovery it replays only later committed commands. Given
 yields identical states and outputs at each step. Use a discard sink during replay to
 avoid publishing trades twice.
 
-The [Lean verification plan](lean-proof-plan.md) maps these obligations to proposed
-theorems, implementation models and C++ comparison tests. The proofs remain future work.
+The [first Lean milestone](lean-verification.md) proves the matching, recovery and
+bounded-integer rules for the executable models. The [remaining phases](lean-proof-plan.md#phase-5-refine-the-default-implementation)
+cover the representation relation, index algorithms and SIMD operations. The shipped
+C++ implementation is checked against the models by differential tests.
