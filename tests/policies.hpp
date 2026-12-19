@@ -1,0 +1,21 @@
+#pragma once
+
+#include <mazesoba/order_book.hpp>
+
+namespace test {
+
+// Use the same inputs and oracle for the default and opt-in configurations.
+// Exercise both encodings of a grouped maker's location.
+template <bool Tuned, class P, class Q, bool Hybrid, mazesoba::tree_kind Tree,
+          mazesoba::id_index_kind Ids, unsigned PricePrecision = 2, unsigned QuantityPrecision = 3>
+using book = mazesoba::order_book<PricePrecision, QuantityPrecision, P, Q, Hybrid, Tree, Ids,
+                                  mazesoba::tree_options{.simd_search = Tuned,
+                                                         .masked_shifts = Tuned && sizeof(P) == 8,
+                                                         .split_prices = Tuned && sizeof(P) == 16},
+                                  !Tuned || Ids == mazesoba::id_index_kind::linear
+                                      ? mazesoba::maker_lookup::by_id
+                                      : (Tree == mazesoba::tree_kind::bplus
+                                             ? mazesoba::maker_lookup::bucket
+                                             : mazesoba::maker_lookup::home_lane)>;
+
+} // namespace test

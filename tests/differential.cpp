@@ -1,6 +1,6 @@
 #include "check.hpp"
+#include "policies.hpp"
 #include "reference.hpp"
-#include <mazesoba/order_book.hpp>
 
 #include <cstdio>
 #include <random>
@@ -33,9 +33,9 @@ void compare_book(const Book& book, const std::vector<typename Book::limit_order
     CHECK(!bid || !ask || *bid < *ask);
 }
 
-template <class P, class Q, id_index_kind IdIndex>
+template <class P, class Q, id_index_kind IdIndex, bool Tuned>
 void run(u64 seed, unsigned capacity, unsigned steps, bool wide) {
-    using Book = order_book<2, 3, P, Q, true, tree_kind::bplus, IdIndex>;
+    using Book = test::book<Tuned, P, Q, true, tree_kind::bplus, IdIndex>;
     using order = typename Book::limit_order;
     using command = typename Book::command;
     using trade = typename Book::trade;
@@ -43,18 +43,18 @@ void run(u64 seed, unsigned capacity, unsigned steps, bool wide) {
     const P center = wide ? std::numeric_limits<P>::max() / 2 : 1000;
     const P start = center - 64;
     Book hybrid({capacity, {start}, 129});
-    order_book<2, 3, P, Q, false, tree_kind::bplus, IdIndex> tree({capacity});
-    order_book<2, 3, P, Q, true, tree_kind::btree, IdIndex> hybrid_btree({capacity, {start}, 129});
-    order_book<2, 3, P, Q, false, tree_kind::btree, IdIndex> pure_btree({capacity});
+    test::book<Tuned, P, Q, false, tree_kind::bplus, IdIndex> tree({capacity});
+    test::book<Tuned, P, Q, true, tree_kind::btree, IdIndex> hybrid_btree({capacity, {start}, 129});
+    test::book<Tuned, P, Q, false, tree_kind::btree, IdIndex> pure_btree({capacity});
     constexpr auto other =
         IdIndex == id_index_kind::linear ? id_index_kind::grouped : id_index_kind::linear;
-    order_book<2, 3, P, Q, true, tree_kind::bplus, other> replay({capacity, {center}, 1});
+    test::book<!Tuned, P, Q, true, tree_kind::bplus, other> replay({capacity, {center}, 1});
     reference::model<Book> model(capacity);
     const auto checkpoint = steps / 4 + rng() % (steps / 2);
     std::vector<trade> actual;
     actual.reserve(capacity);
-    std::fprintf(stderr, "seed=%llu capacity=%u steps=%u wide=%d checkpoint=%llu\n",
-                 static_cast<unsigned long long>(seed), capacity, steps, wide,
+    std::fprintf(stderr, "seed=%llu capacity=%u steps=%u wide=%d tuned=%d checkpoint=%llu\n",
+                 static_cast<unsigned long long>(seed), capacity, steps, wide, Tuned,
                  static_cast<unsigned long long>(checkpoint));
 
     for (unsigned step = 0; step < steps; ++step) {
@@ -136,18 +136,20 @@ void run(u64 seed, unsigned capacity, unsigned steps, bool wide) {
     CHECK(hybrid.capture() == tree.capture() && hybrid.capture() == replay.capture());
 }
 
-template <class P, class Q, id_index_kind IdIndex>
+template <class P, class Q, id_index_kind IdIndex, bool Tuned>
 void suite() {
-    run<P, Q, IdIndex>(0xc001, 1, 2000, false);
-    run<P, Q, IdIndex>(0xc002, 13, 5000, true);
-    run<P, Q, IdIndex>(0xc003, 128, 15000, false);
-    run<P, Q, IdIndex>(0xc004, 257, 10000, true);
+    run<P, Q, IdIndex, Tuned>(0xc001, 1, 2000, false);
+    run<P, Q, IdIndex, Tuned>(0xc002, 13, 5000, true);
+    run<P, Q, IdIndex, Tuned>(0xc003, 128, 15000, false);
+    run<P, Q, IdIndex, Tuned>(0xc004, 257, 10000, true);
 }
 
 template <class P, class Q>
 void suite() {
-    suite<P, Q, id_index_kind::linear>();
-    suite<P, Q, id_index_kind::grouped>();
+    suite<P, Q, id_index_kind::linear, false>();
+    suite<P, Q, id_index_kind::linear, true>();
+    suite<P, Q, id_index_kind::grouped, false>();
+    suite<P, Q, id_index_kind::grouped, true>();
 }
 
 int main() {

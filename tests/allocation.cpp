@@ -1,5 +1,5 @@
 #include "check.hpp"
-#include <mazesoba/order_book.hpp>
+#include "policies.hpp"
 
 #include <limits>
 #include <memory_resource>
@@ -35,10 +35,10 @@ private:
 
 using namespace mazesoba;
 
-template <class P, class Q, tree_kind Kind, id_index_kind IdIndex>
+template <class P, class Q, tree_kind Kind, id_index_kind IdIndex, bool Tuned>
 void run() {
-    using Book = order_book<2, 3, P, Q, true, Kind, IdIndex>;
-    using Pure = order_book<2, 3, P, Q, false, Kind, IdIndex>;
+    using Book = test::book<Tuned, P, Q, true, Kind, IdIndex>;
+    using Pure = test::book<Tuned, P, Q, false, Kind, IdIndex>;
     using order = typename Book::limit_order;
     guarded_resource resource;
     constexpr std::uint32_t capacity = 10000;
@@ -103,10 +103,14 @@ void run() {
 
 template <class P, class Q>
 void test_trees() {
-    run<P, Q, tree_kind::bplus, id_index_kind::linear>();
-    run<P, Q, tree_kind::btree, id_index_kind::linear>();
-    run<P, Q, tree_kind::bplus, id_index_kind::grouped>();
-    run<P, Q, tree_kind::btree, id_index_kind::grouped>();
+    run<P, Q, tree_kind::bplus, id_index_kind::linear, false>();
+    run<P, Q, tree_kind::bplus, id_index_kind::linear, true>();
+    run<P, Q, tree_kind::btree, id_index_kind::linear, false>();
+    run<P, Q, tree_kind::btree, id_index_kind::linear, true>();
+    run<P, Q, tree_kind::bplus, id_index_kind::grouped, false>();
+    run<P, Q, tree_kind::bplus, id_index_kind::grouped, true>();
+    run<P, Q, tree_kind::btree, id_index_kind::grouped, false>();
+    run<P, Q, tree_kind::btree, id_index_kind::grouped, true>();
 }
 
 int main() {

@@ -22,6 +22,11 @@
       }
     },
     {
+      "name": "native",
+      "inherits": "release",
+      "cacheVariables": { "CMAKE_CXX_FLAGS": "-march=native" }
+    },
+    {
       "name": "asan",
       "inherits": "debug",
       "cacheVariables": {
@@ -32,11 +37,13 @@
   "buildPresets": [
     { "name": "debug", "configurePreset": "debug" },
     { "name": "release", "configurePreset": "release" },
+    { "name": "native", "configurePreset": "native" },
     { "name": "asan", "configurePreset": "asan" }
   ],
   "testPresets": [
     { "name": "debug", "configurePreset": "debug", "output": { "outputOnFailure": true } },
     { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true } },
+    { "name": "native", "configurePreset": "native", "output": { "outputOnFailure": true } },
     { "name": "asan", "configurePreset": "asan", "output": { "outputOnFailure": true } }
   ]
 }
