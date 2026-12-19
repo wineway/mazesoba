@@ -27,6 +27,13 @@ static_assert(!valid_tree<static_cast<tree_kind>(255)>);
 template <id_index_kind Kind>
 concept valid_ids = requires { typename order_book<2, 3, u64, u64, true, tree_kind::bplus, Kind>; };
 static_assert(!valid_ids<static_cast<id_index_kind>(255)>);
+template <id_index_kind Ids, maker_lookup Maker>
+concept valid_maker = requires {
+    typename order_book<2, 3, u64, u64, false, tree_kind::btree, Ids, tree_options{}, Maker>;
+};
+static_assert(!valid_maker<id_index_kind::linear, maker_lookup::bucket>);
+static_assert(!valid_maker<id_index_kind::linear, maker_lookup::home_lane>);
+static_assert(!valid_maker<id_index_kind::grouped, static_cast<maker_lookup>(255)>);
 using default_book = order_book<2, 3>;
 using pure_book = order_book<2, 3, u64, u64, false>;
 using grouped_book = order_book<2, 3, u64, u64, true, tree_kind::bplus, id_index_kind::grouped>;
@@ -306,8 +313,12 @@ void suite() {
     snapshots<Book>();
 }
 
+template <maker_lookup Maker, class Quantity = u64>
 void displaced_residual() {
-    grouped_book book({48});
+    using candidate = order_book<2, 3, u64, Quantity, true, tree_kind::bplus,
+                                 id_index_kind::grouped, tree_options{}, Maker>;
+    candidate book({48});
+    CHECK(book.memory().orders == 48 * (sizeof(Quantity) + 24));
     // All IDs probe the last of eight groups first. The taker reserves a
     // lane three groups away, then empties every group it probed through.
     std::array<order_id, 37> keys{};
@@ -318,7 +329,7 @@ void displaced_residual() {
         }
         id = {next++};
     }
-    using order = grouped_book::limit_order;
+    using order = typename candidate::limit_order;
     for (unsigned i = 0; i < 36; ++i) {
         CHECK(book.apply(order{keys[i], sell, {100}, {1}}).remaining.value == 1);
     }
@@ -336,10 +347,19 @@ void displaced_residual() {
     CHECK(book.restore(bad) == snapshot_error::duplicate_id);
     CHECK(book.empty() && book.restore(state) == snapshot_error::none);
     CHECK(book.capture() == state);
+    CHECK(book.apply(sweep).remaining.value == 1);
+    // Fill the displaced residual after reusing a previously occupied slot.
+    CHECK(book.apply(order{keys[0], sell, {100}, {1}}).filled.value == 1);
+    CHECK(book.empty() && book.restore(state) == snapshot_error::none);
 }
 
 int main() {
-    displaced_residual();
+    displaced_residual<maker_lookup::by_id>();
+    displaced_residual<maker_lookup::by_slot>();
+    displaced_residual<maker_lookup::home_lane>();
+    displaced_residual<maker_lookup::bucket>();
+    displaced_residual<maker_lookup::home_lane, u128>();
+    displaced_residual<maker_lookup::bucket, u128>();
     pure_index<tree_kind::bplus>();
     pure_index<tree_kind::btree>();
     suite<order_book<2, 3>>();

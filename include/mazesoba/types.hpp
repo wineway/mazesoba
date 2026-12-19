@@ -40,6 +40,8 @@ enum class tree_kind : std::uint8_t { bplus, btree };
 
 enum class id_index_kind : std::uint8_t { linear, grouped };
 
+enum class maker_lookup : std::uint8_t { by_id, by_slot, home_lane, bucket };
+
 // Compile-time choices for sparse nodes. Unsupported targets use ordinary
 // comparisons and moves. These settings never enter a logical snapshot.
 struct tree_options {

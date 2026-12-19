@@ -35,11 +35,16 @@ struct memory_usage {
 template <unsigned PricePrecision, unsigned QuantityPrecision,
           representation PriceRep = std::uint64_t, representation QuantityRep = std::uint64_t,
           bool UseHybrid = true, tree_kind Tree = tree_kind::bplus,
-          id_index_kind IdIndex = id_index_kind::linear, tree_options Options = tree_options{}>
+          id_index_kind IdIndex = id_index_kind::linear, tree_options Options = tree_options{},
+          maker_lookup Maker = maker_lookup::by_id>
     requires(PricePrecision <= std::numeric_limits<PriceRep>::digits10 &&
              QuantityPrecision <= std::numeric_limits<QuantityRep>::digits10 &&
              (Tree == tree_kind::bplus || Tree == tree_kind::btree) &&
-             (IdIndex == id_index_kind::linear || IdIndex == id_index_kind::grouped))
+             (IdIndex == id_index_kind::linear || IdIndex == id_index_kind::grouped) &&
+             (Maker == maker_lookup::by_id ||
+              (IdIndex == id_index_kind::grouped &&
+               (Maker == maker_lookup::by_slot || Maker == maker_lookup::home_lane ||
+                Maker == maker_lookup::bucket))))
 class order_book : public book_types<PricePrecision, QuantityPrecision, PriceRep, QuantityRep> {
     using types = book_types<PricePrecision, QuantityPrecision, PriceRep, QuantityRep>;
     using index = detail::index;
@@ -50,6 +55,7 @@ public:
     static constexpr tree_kind sparse_tree = Tree;
     static constexpr id_index_kind id_policy = IdIndex;
     static constexpr tree_options node_policy = Options;
+    static constexpr maker_lookup maker_policy = Maker;
 
     using typename types::apply_result;
     using typename types::command;
@@ -234,7 +240,9 @@ private:
         order_id id;
         index level, prev, next;
         side direction;
+        [[no_unique_address]] detail::maker_hint<Maker> hint{};
     };
+    static_assert(sizeof(order_node) == sizeof(QuantityRep) + 24);
 
     struct price_level {
         stored<price> limit;
@@ -344,7 +352,11 @@ private:
             std::invoke(sink, fill);
             remaining.value -= amount.value;
             if (resting == amount) {
-                remove<opposite>(slot, ids_.lookup(maker.id, orders_).bucket);
+                if constexpr (Maker == maker_lookup::by_id) {
+                    remove<opposite>(slot, ids_.lookup(maker.id, orders_).bucket);
+                } else {
+                    remove<opposite>(slot, ids_.maker_bucket(slot, maker.id, maker.hint));
+                }
             } else {
                 maker.remaining = quantity{resting.value - amount.value};
             }
@@ -390,6 +402,9 @@ private:
             level.head = slot;
         }
         level.tail = slot;
+        if constexpr (Maker == maker_lookup::home_lane || Maker == maker_lookup::bucket) {
+            orders_[slot].hint = ids_.template hint<Maker>(where);
+        }
         ids_.insert(where, slot);
     }
 

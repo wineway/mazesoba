@@ -109,6 +109,8 @@ void id_test() {
 void grouped_collisions() {
     struct entry {
         order_id id;
+        detail::maker_hint<maker_lookup::home_lane> lane;
+        detail::maker_hint<maker_lookup::bucket> bucket;
     };
     constexpr std::uint32_t n = 512;
     auto* resource = std::pmr::get_default_resource();
@@ -133,13 +135,19 @@ void grouped_collisions() {
     const auto add = [&](std::uint32_t slot) {
         const auto where = lookup(keys[slot]);
         CHECK(where.slot == detail::none);
-        orders[slot].id = keys[slot];
+        orders[slot] = {keys[slot], native.hint<maker_lookup::home_lane>(where),
+                        native.hint<maker_lookup::bucket>(where)};
+        CHECK((orders[slot].lane.lane == 0xff) == ((where.bucket >> 4) != mask));
         native.insert(where, slot);
         scalar.insert(where, slot);
     };
     const auto erase = [&](std::uint32_t slot) {
         const auto where = lookup(keys[slot]);
         CHECK(where.slot == slot);
+        const auto& entry = orders[slot];
+        CHECK(native.maker_bucket(slot, entry.id, entry.bucket) == where.bucket);
+        CHECK(native.maker_bucket(slot, entry.id, entry.lane) == where.bucket);
+        CHECK(native.maker_bucket<maker_lookup::by_slot>(slot, entry.id, {}) == where.bucket);
         native.erase(where.bucket, orders);
         scalar.erase(where.bucket, orders);
         CHECK(lookup(keys[slot]).slot == detail::none);
@@ -170,6 +178,18 @@ void grouped_collisions() {
     for (const auto id : keys) {
         CHECK(lookup(id).slot == detail::none);
     }
+}
+
+void bucket_boundary() {
+    using table = detail::grouped_id_index<>;
+    using hint = detail::maker_hint<maker_lookup::bucket>;
+    static_assert(sizeof(hint) == 3 && sizeof(detail::maker_hint<maker_lookup::home_lane>) == 1);
+    constexpr auto limit = 6U * hint::max_groups;
+    static_assert(table::group_count(limit) == hint::max_groups);
+    static_assert(table::group_count(limit + 1) == hint::max_groups * 2);
+    table small(1, std::pmr::get_default_resource());
+    constexpr auto last = ((hint::max_groups - 1) << 4) | 11;
+    CHECK(small.hint<maker_lookup::bucket>({last, detail::none, 1}).value() == last);
 }
 
 template <side Side, bool Hybrid, tree_kind Tree>
@@ -221,6 +241,7 @@ int main() {
     id_test<detail::grouped_id_index<>>();
     id_test<detail::grouped_id_index<false>>();
     grouped_collisions();
+    bucket_boundary();
     check_price_indices<side::buy>();
     check_price_indices<side::sell>();
 }
