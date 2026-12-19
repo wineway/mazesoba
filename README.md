@@ -160,6 +160,7 @@ Neither index resizes after construction. Memory use depends on capacity roundin
 Use `memory().id_index` for the reserved byte count and compare the choices on a
 representative command stream. Concentrated hash collisions can lengthen probe paths
 for both policies.
+See the [paired results and offline trace format](docs/index-performance.md).
 
 ## Snapshots and command replay
 
@@ -217,6 +218,7 @@ includes the hints. The [example](examples/matching.cpp) checks each replay resu
 ## Verification and performance
 
 - [Order book index optimization plan](docs/index-optimization-plan.md)
+- [Index policies, prefetch distances and trace replay](docs/index-performance.md)
 - [State transitions and proof goals for Lean](docs/semantics.md)
 - [Independent reference model](tests/reference.hpp), [randomized differential and replay tests](tests/differential.cpp), and [finite-state enumeration](tests/exhaustive.cpp)
 - [Benchmark methodology, results, and configuration guidance](docs/performance.md)

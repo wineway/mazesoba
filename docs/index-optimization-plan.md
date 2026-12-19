@@ -4,6 +4,22 @@ Start from [d122856](https://github.com/wineway/mazesoba/tree/d122856d813b89b593
 and the [container comparison](containers.md). Measure changes on complete
 commands. A faster standalone lookup can still slow down an order book.
 
+## Implementation status
+
+| Phase | Change | Verification |
+|---|---|---|
+| 1 | [Best-price removal](https://github.com/wineway/mazesoba/commit/2442443394e0b9d411d1b066a2da79f38a80db4d) | Tree repair, bitmap boundaries and paired sweeps |
+| 2 | [Ready-command prefetch](https://github.com/wineway/mazesoba/commit/15b0c46b05321a4b9255be38d82767e9d3c09f29) | ID reuse, replay and allocation tests |
+| 3 | [Grouped ID policy](https://github.com/wineway/mazesoba/commit/e99bfa88df4e4b8e92cdf147565b8e7ba75a240d) | Scalar, SSE2 and emulated AArch64 NEON lookups, cross-policy snapshot recovery |
+| 4 | [Offline replay and comparisons](https://github.com/wineway/mazesoba/commit/c07e0064c69d6ffacef4bc7240c0694508ed89cf) | [Results and reproduction instructions](index-performance.md) |
+
+All four phases are implemented. Linear probing remains the default. Callers
+opt into grouped probes and decide when to prefetch. Both small public traces
+favored linear probing without hints. Large synthetic workloads showed benefits
+from grouping with a backlog. Recheck that choice on production logs for the
+target instrument and CPU. The [refinement arguments](semantics.md) are written
+in prose. Formal Lean proofs remain future work.
+
 ## Contracts
 
 - Preserve the [matching semantics](semantics.md), public command types, snapshots,
@@ -24,6 +40,8 @@ successor selection. Keep ordinary key deletion for other levels.
 - Follow the first or last child of a sparse B+ tree. Skip internal nodes when
   removing a minimum leaves the first leaf sufficiently full and its maximum
   unchanged. Keep separator maxima, leaf links and root contraction correct.
+- In a B-tree, remove either outermost entry directly if the leaf can spare
+  a key. Reuse the predecessor extraction logic when rebalancing is required.
 - In the dense interval, inspect the affected 64-bit word first. Update the
   bitmap hierarchy if it empties. Respect price priority across both sparse
   ranges and the dense interval, including a zero-width interval.

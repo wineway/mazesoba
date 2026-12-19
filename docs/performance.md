@@ -1,7 +1,8 @@
 # B+ tree, B-tree, and hybrid index performance
 
 These measurements describe the [d122856 baseline](https://github.com/wineway/mazesoba/tree/d122856d813b89b593b311f335ff0a0353e73e10)
-before the best-price, prefetch and grouped-ID changes. The current benchmark accepts
+before the [best-price, prefetch and grouped-ID changes](index-performance.md).
+The current benchmark accepts
 `--ids=linear|grouped` and `--prefetch=0..511`. The defaults are linear and zero.
 
 The [container comparison](containers.md) measures individual indexes against
