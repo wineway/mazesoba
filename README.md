@@ -218,6 +218,7 @@ includes the hints. The [example](examples/matching.cpp) checks each replay resu
 ## Verification and performance
 
 - [Order book index optimization plan](docs/index-optimization-plan.md)
+- [SIMD optimization plan and prototype results](docs/simd-optimization-plan.md)
 - [Index policies, prefetch distances and trace replay](docs/index-performance.md)
 - [State transitions and proof goals for Lean](docs/semantics.md)
 - [Independent reference model](tests/reference.hpp), [randomized differential and replay tests](tests/differential.cpp), and [finite-state enumeration](tests/exhaustive.cpp)
