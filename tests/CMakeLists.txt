@@ -12,6 +12,9 @@ mazesoba_test(differential)
 mazesoba_test(allocation)
 mazesoba_test(exhaustive)
 
+# Requested explicitly by the standalone Lean verification job.
+mazesoba_executable(mazesoba_lean_replay EXCLUDE_FROM_ALL lean_replay.cpp)
+
 if(MAZESOBA_BUILD_BENCHMARKS)
     # The large replay check consumes logs from benchmarks/simd_matrix.py.
     mazesoba_executable(mazesoba_simd_replay EXCLUDE_FROM_ALL simd_replay.cpp)
