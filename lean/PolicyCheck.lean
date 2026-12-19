@@ -1,0 +1,130 @@
+import Mazesoba.Storage.History
+
+/-! Executable policy substitutions and fault controls. Sparse projections
+allow exercising the largest supported capacities without allocating
+billions of buckets. -/
+
+open Mazesoba Mazesoba.Storage
+
+namespace PolicyCheck
+
+abbrev Test := Except String
+
+def order (id : Nat) (d : Side) (key qty : Nat) : Command :=
+  .limit ⟨d.byte, ⟨id, ⟨key⟩, ⟨qty⟩⟩⟩
+
+def colliders :=
+  ((List.range 1024).filter fun i => mixId i % 32 == 31).take 20
+
+def testCase (cfg : Config) (p : Policy) (batch : Batch) : Test Unit := do
+  let center := if cfg.priceWidth = .w64 then 2^63 else 2^64
+  let lot := if cfg.qtyWidth = .w64 then 1 else 2^70
+  -- All 16 makers hash to the last group. Four wrap to group zero.
+  let seed := (colliders.take 16).zipIdx.map fun (id,i) =>
+    order id .sell (center - 80 + (i / 2) * 23) (lot*2)
+  let a := run cfg empty seed
+  let source := applyReady cfg (.init (defaultPolicy (center-3) 7) _) {} seed
+  let some b := source.answer | throw "source execution fault"
+  let some snap := Impl.snapshot cfg b | throw "source capture fault"
+  unless a.1.size = 16 && snap = capture cfg a.1 && source.events = a.2 do
+    throw "invalid full-book setup"
+  let some (.none, next) := Storage.restore cfg (.init p _) snap | throw "policy restore fault"
+  unless Impl.snapshot cfg next = some snap do throw "policy migration mismatch"
+  let atId := fun i : Nat => colliders[i]?.getD 0
+  if p.ids ≠ .linear then
+    unless Id.overflow p.ids cfg.capacity next.ids 3 = 4 do throw "missing wrapped displacements"
+  let suffix := [
+    order (atId 16) .buy (center - 81) lot,
+    .cancel (atId 0),
+    order (atId 14) .buy (center + 100) lot,
+    order (atId 0) .sell (center + 100) lot,
+    order (atId 18) .buy (center - 80) lot,
+    .cancel (atId 17), .cancel (atId 14), order (atId 14) .sell center (2*lot),
+    order (atId 19) .buy (center + 100) (40*lot),
+    .cancel (atId 19), order (atId 19) .sell center lot,
+    order (atId 1) .buy center lot]
+  let expected := run cfg a.1 suffix
+  let actual := series cfg next batch [[], suffix.take 9, [], suffix.drop 9]
+  let some out := actual.answer | throw "policy execution fault"
+  unless expected.1 = empty && actual.events = expected.2 &&
+      Impl.snapshot cfg out = some (capture cfg expected.1) do throw "policy trace mismatch"
+  unless out.orders.size == 0 && out.levels.size == 0 && out.ids.isEmpty && out.nodeCount == 0 do
+    throw "unreleased resources"
+
+def matrix : Test Nat := do
+  unless colliders.length = 20 do throw "short collision stream"
+  let mut count := 0
+  for w in [Width.w64, .w128] do
+    for q in [Width.w64, .w128] do
+      let cfg : Config := ⟨2,3,w,q,16⟩
+      let center := if w = .w64 then 2^63 else 2^64
+      for kind in [Kind.bplus, .btree] do
+        for hybrid in [false, true] do
+          for ids in [IdPolicy.linear, .grouped .byId, .grouped .bySlot, .grouped .homeLane,
+              .grouped .bucket] do
+            for t in [Target.scalar, .avx2, .avx512, .neon] do
+              let p : Policy :=
+                {hybrid, kind, ids, search := t, masked := t == .avx512,
+                 split := w == .w128, start := if hybrid then center - 64 else 0,
+                 width := if hybrid then 129 else 0}
+              let batch : Batch := {target := t, schedule := if hybrid then .staggered else .block}
+              match testCase cfg p batch with
+              | .ok _ => count := count+1
+              | .error err => throw s!"{repr cfg} {repr p} {err}"
+  return count
+
+def large : Test Unit := do
+  let cfg : Config := ⟨38, 38, .w128, .w128, sentinel⟩
+  let start := 2^128 - sentinel
+  let id := 0x65768ab95889ba95
+  let high := 2^64 - 1
+  unless mixId id = 2^32 && IdPolicy.linear.groups sentinel = 2^33 do
+    throw "missing extra home bit"
+  unless (IdPolicy.grouped .bucket).home sentinel high ≥ 2^20 do
+    throw "test bucket fits the hint"
+  let rows := [order 0 .sell start 1, order id .sell (start+1) 2,
+    order high .sell (2^128-1) 3, .cancel 0, order 0 .buy (2^128-1) 5]
+  for ids in [IdPolicy.linear, .grouped .bucket] do
+    let p : Policy := {ids, start, width := sentinel, search := .avx2, split := true}
+    let mut b := Impl.init p cfg.priceWidth
+    let mut s := empty
+    for c in rows do
+      let ref := step cfg s c
+      let r := exec cfg b c
+      let some (next, result) := r.answer | throw "large capacity fault"
+      unless r.trades = ref.trades && result = ref.result &&
+          Impl.snapshot cfg next = some (capture cfg ref.book) do throw "large capacity mismatch"
+      s := ref.book
+      b := next
+    unless s = empty do throw "failed large-capacity sweep"
+
+/-- Fault controls distinguish an empty book from a missing slot or an
+unprepared lane. A broken maker lookup still records the trade sent first. -/
+def faults : Test Unit := do
+  let cfg := defaultCfg 1
+  let b := Impl.init (defaultPolicy 0 0) cfg.priceWidth
+  let some (live, _) := (exec cfg b (order 0 .sell 10 1)).answer | throw "fault setup"
+  let broken := {live with ids := []}
+  let consumed := exec cfg broken (order 1 .buy 10 1)
+  unless consumed.answer.isNone && consumed.trades = [⟨0, 1, ⟨10⟩, ⟨1⟩⟩] do
+    throw "missing maker did not preserve the emitted prefix"
+  let dangling := {live with levels := Pool.clear}
+  unless dangling.visit.isNone && (exec cfg dangling (order 1 .buy 10 1)).answer.isNone do
+    throw "dangling level was read"
+  let cs := List.replicate 8 (Command.cancel 0)
+  for schedule in [Schedule.block, .staggered] do
+    let bad := oneBlock schedule cs (prepare {} cs) [] 1
+    unless (dispatch cfg b bad).answer.isNone do throw "missing next lane was read"
+    let short := oneBlock schedule cs ((prepare {} cs).take 7) [] 0
+    let report := dispatch cfg b short
+    unless report.answer.isNone && resultCount report.events = 7 do throw "missing current lane"
+  unless (Pool.clear.acquire 0).isNone && (Pool.clear.release 0).isNone do throw "pool bounds"
+
+end PolicyCheck
+
+def main : IO Unit := do
+  match PolicyCheck.large *> PolicyCheck.faults *> PolicyCheck.matrix with
+  | .error err => throw (IO.userError err)
+  | .ok count =>
+    unless count = 320 do throw (IO.userError "incomplete policy matrix")
+    IO.println s!"Checked {count} policy restarts, maximum capacities and fault controls"

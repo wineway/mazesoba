@@ -1,4 +1,4 @@
-import Mazesoba.Bounded
+import Mazesoba.Storage.History
 
 /-! Streaming, test-only reader for the C++ fixtures. No arithmetic uses floating point. -/
 
@@ -101,33 +101,86 @@ def observe (s : Book) (ids : List Nat := []) : String := Id.run do
     if let some e := s.find id then out := out ++ showEntry e
   return out
 
-def evaluate (cfg : Config) (s : Book) (tokens : List String) :
-    Except String (Book × String) := do
+/-- Trace files carry logical metadata only. Pick a deterministic storage
+layout for each case. Random checkpoint targets change window and ID index. -/
+def layout (cfg : Config) (restoring : Bool) : Storage.Policy :=
+  let maximum := 2^cfg.priceWidth.bits - 1
+  if cfg.pricePrecision = 0 && cfg.capacity = 2 then
+    {start := 2, width := 1}
+  else if cfg.pricePrecision = cfg.priceWidth.digits then
+    {start := maximum, width := 1}
+  else if cfg.capacity ∈ [2, 8, 64] then
+    {hybrid := false, kind := .btree, ids := .grouped .homeLane, search := .avx512, masked := true}
+  else
+    let center := if cfg.capacity ∈ [13, 257] then maximum / 2 else 1000
+    if restoring then
+      {start := center, width := 1, ids := .grouped .bucket, search := .avx512,
+       masked := true, split := true}
+    else {start := center - 64, width := 129}
+
+structure Session where
+  cfg : Config
+  policy : Storage.Policy
+  book : Book
+  model : Storage.Impl policy cfg.priceWidth
+
+def beginCase (cfg : Config) (restoring : Bool) : Session :=
+  let p := layout cfg restoring
+  ⟨cfg, p, empty, .init p cfg.priceWidth⟩
+
+def checked (s : Session) (next : Book) (out : Storage.Impl s.policy s.cfg.priceWidth)
+    (ids : List Nat) : Except String Session := do
+  unless Storage.Impl.snapshot s.cfg out = some (capture s.cfg next) do
+    throw "storage capture or queue walk mismatch"
+  for side in [Side.buy, Side.sell] do
+    let a := out.lane side
+    unless out.best side = next.best side do throw "cached best price mismatch"
+    for direction in [Side.buy, Side.sell] do
+      unless a.index.readBest direction = some (Storage.Rows.top direction a.index.rows) do
+        throw "storage endpoint mismatch"
+  for id in ids do
+    unless Storage.Impl.find s.cfg out id = some (next.find id) do throw "storage ID lookup mismatch"
+  return {s with book := next, model := out}
+
+def evaluate (s : Session) (tokens : List String) : Except String (Session × String) := do
+  let cfg := s.cfg
   match tokens with
   | "S" :: fields =>
-    let (err, next) := restore cfg s (← parse (snapshot cfg) fields)
-    return (next, s!" E {errorCode err}" ++ observe next)
+    let snap ← parse (snapshot cfg) fields
+    let (err, next) := restore cfg s.book snap
+    let some (code, out) := Storage.restore cfg s.model snap | throw "storage restore fault"
+    unless code = err do throw "storage restore error precedence mismatch"
+    return (← checked s next out [], s!" E {errorCode err}" ++ observe next)
   | "A" :: fields =>
     let cmds ← parse (rest (command cfg)) fields
-    let (next, events) := run cfg s cmds
-    let words := Words.wRun (Words.encodeBook cfg s) (cmds.map (Words.encodeCommand cfg))
+    let (next, events) := run cfg s.book cmds
+    let words := Words.wRun (Words.encodeBook cfg s.book) (cmds.map (Words.encodeCommand cfg))
     unless words = (next, events) do throw "bounded ready-span mismatch"
-    return (next, showEvents events ++ observe next)
+    let mut result := s
+    for mode in [Storage.HashMode.scalar, .simd] do
+      for target in [Storage.Target.scalar, .neon, .avx2, .avx512] do
+        for schedule in [Storage.Schedule.block, .staggered] do
+          let report := Storage.applyReady cfg s.model ⟨mode, target, schedule⟩ cmds
+          let some out := report.answer | throw "storage ready-span fault"
+          unless report.events = events do throw "storage ready-span event mismatch"
+          result ← checked s next out (cmds.map Storage.commandId)
+    return (result, showEvents events ++ observe next)
   | _ =>
     let cmd ← parse (command cfg) tokens
-    let id := match cmd with
-      | .limit e => e.order.id
-      | .cancel id => id
+    let id := Storage.commandId cmd
     let ids := if cfg.capacity = 2 then [0, 1, 2] else [id]
-    let out := step cfg s cmd
-    let word := Words.wStep (Words.encodeBook cfg s) (Words.encodeCommand cfg cmd)
+    let out := step cfg s.book cmd
+    let word := Words.wStep (Words.encodeBook cfg s.book) (Words.encodeCommand cfg cmd)
     unless word.decode = out do throw "bounded single-step mismatch"
-    return (out.book, showEvents out.events ++ observe out.book ids)
+    let reply := Storage.exec cfg s.model cmd
+    let some (model, result) := reply.answer | throw "storage execution fault"
+    unless reply.trades = out.trades && result = out.result do throw "storage reply mismatch"
+    return (← checked s out.book model ids, showEvents out.events ++ observe out.book ids)
 
 def checkFile (path : String) : IO Unit := do
   let file ← IO.FS.Handle.mk path .read
   let mut cfg : Option Config := none
-  let mut s := empty
+  let mut session : Option Session := none
   let mut lineNo := 0
   let mut start := 0
   let mut checked := 0
@@ -145,15 +198,16 @@ def checkFile (path : String) : IO Unit := do
       | .ok c =>
         cfg := some c
         start := lineNo
-        s := empty
+        session := none
     | [input, expected] =>
       let some c := cfg | throw (bad "missing configuration")
-      match evaluate c s (input.splitOn " ") with
+      let s := session.getD (beginCase c (input.startsWith "S "))
+      match evaluate s (input.splitOn " ") with
       | .error err => throw (bad err)
       | .ok (next, actual) =>
         unless expected == actual do
           throw (bad s!"{input}\nC++ {expected}\nLean {actual}")
-        s := next
+        session := some next
         checked := checked + 1
     | _ => throw (bad "malformed fixture")
   if checked = 0 then throw (IO.userError "no comparisons")

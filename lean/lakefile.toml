@@ -1,6 +1,6 @@
 name = "mazesoba"
 version = "0.1.0"
-defaultTargets = ["Mazesoba", "oracle"]
+defaultTargets = ["Mazesoba", "oracle", "storageCheck", "policyCheck"]
 
 [leanOptions]
 autoImplicit = false
@@ -12,3 +12,11 @@ name = "Mazesoba"
 [[lean_exe]]
 name = "oracle"
 root = "Main"
+
+[[lean_exe]]
+name = "storageCheck"
+root = "StorageCheck"
+
+[[lean_exe]]
+name = "policyCheck"
+root = "PolicyCheck"

@@ -1,7 +1,9 @@
-"""Build and audit the proofs and compare C++ observations to both Lean models."""
+"""Audit the proofs and compare C++ with the logical, bounded and storage models."""
 
 import argparse
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+import os
 from itertools import product
 from pathlib import Path
 import re
@@ -13,6 +15,7 @@ LEAN = Path(__file__).resolve().parent
 ROOT = LEAN.parent
 ORACLE = LEAN / ".lake/build/bin/oracle"
 DRIVERS = ("exhaustive", "differential", "lean_replay")
+STORAGE = LEAN / ".lake/build/bin/storageCheck"
 WIDTHS = set(product(("64", "128"), repeat=2))
 
 
@@ -30,6 +33,7 @@ def audit(clean):
         run("lake", "clean", cwd=LEAN)
     run("lake", "build", cwd=LEAN)
     run("lake", "env", "lean", "-DwarningAsError=true", "Audit.lean", cwd=LEAN)
+    run(LEAN / ".lake/build/bin/policyCheck", cwd=LEAN)
 
 
 def checkpoint(header, row):
@@ -202,23 +206,117 @@ def export(driver, path):
     raise RuntimeError("\n".join(report))
 
 
+def compare_storage(binaries, directory):
+    """Check internal structure observations, including mutation counts and both extrema."""
+    path = directory / "structures.txt"
+    run(binaries / "mazesoba_lean_storage", "--lean-trace", path)
+    rows = path.read_text(encoding="ascii").splitlines(keepends=True)
+    counts = {}
+    headers = {}
+    header = None
+    for i, line in enumerate(rows):
+        op, *fields = line.split()
+        if op in ("T", "D", "B"):
+            header = (op, fields[0], fields[1]) if op == "T" else (op, fields[0])
+            if header in counts:
+                raise ValueError(f"duplicate storage case {header}")
+            headers[header] = i
+            counts[header] = Counter()
+        elif header is None:
+            raise ValueError("missing storage header")
+        else:
+            counts[header][op] += 1
+    expected = {("T", tree, bits): Counter(I=1280, H=1024, V=28, E=598, L=341, R=341)
+                for tree, bits in product(("bplus", "btree"), ("64", "128"))}
+    for table in ("linear", "grouped"):
+        expected["D", table] = Counter(I=56, E=56, Q=81)
+    for width in (0, 1, 63, 64, 65, 4096, 4097, 262145, 16777217):
+        points = {0, 1, 63, 64, 65, 4095, 4096, 262143, 262144, width - 1}
+        size = sum(0 <= x < width for x in points)
+        reset = int(width > 1)
+        pops = size - reset
+        totals = Counter(Q=1, S=size, Z=reset, L=(pops + 1) // 2, R=pops // 2)
+        expected["B", str(width)] = +totals
+    if counts != expected:
+        raise ValueError(f"incomplete storage traces {counts}")
+    check = subprocess.run([STORAGE, path], text=True, capture_output=True)
+    if check.returncode:
+        saved = ROOT / "build/lean-structures.txt"
+        saved.write_bytes(path.read_bytes())
+        raise RuntimeError(f"replay with {STORAGE} {saved}\n{check.stderr}")
+    if check.stdout.strip() != f"{path}: {len(rows)} structure records matched":
+        raise RuntimeError(check.stdout)
+    # Each corrupt observation must fail at the changed row, before section-end checks.
+    for header, column, reason in [
+        (("T", "bplus", "64"), 2, "tree node count mismatch"),
+        (("T", "btree", "128"), 4, "tree endpoint mismatch"),
+        (("D", "linear"), 3, "vacant bucket mismatch"),
+        (("D", "grouped"), 5, "stored maker hint mismatch"),
+        (("B", "65"), 2, "bitmap best mismatch"),
+    ]:
+        start = headers[header]
+        fields = rows[start + 1].split()
+        fields[column] = str(int(fields[column]) + 1)
+        bad = directory / "corrupt-structure.txt"
+        bad.write_text(rows[start] + " ".join(fields) + "\n", encoding="ascii")
+        check = subprocess.run([STORAGE, bad], text=True, capture_output=True)
+        if not check.returncode or f":2 {reason}" not in check.stderr:
+            raise RuntimeError(f"structure negative control failed for {header}\n{check.stderr}")
+    print(f"storage matched {len(rows):,} records including {len(counts)} case headers", flush=True)
+
+
+def random_cases(path):
+    """Split only at a V1 reset. A stream and all its dependencies stay in order."""
+    cases = []
+    with path.open("rb") as source:
+        header = source.readline()
+        while header:
+            if not header.startswith(b"V1 "):
+                raise ValueError("missing V1 at random case boundary")
+            case = path.with_suffix(f".{len(cases)}.txt")
+            count = 0
+            with case.open("wb") as dest:
+                dest.write(header)
+                for line in source:
+                    if line.startswith(b"V1 "):
+                        header = line
+                        break
+                    dest.write(line)
+                    count += 1
+                else:
+                    header = None
+            cases.append((case, count))
+    return cases
+
+
+def compare_cases(path, driver):
+    # Check the checkpoint against the preceding state before splitting.
+    expected = coverage(path, driver)
+    cases = random_cases(path) if driver == "differential" else [(path, expected)]
+    if sum(count for _, count in cases) != expected:
+        raise RuntimeError("incomplete replay")
+    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
+        checks = pool.map(oracle, (case for case, _ in cases))
+        for (case, count), check in zip(cases, checks):
+            if check.returncode:
+                saved = save_failure(case, check.stderr, ROOT / "build")
+                if saved:
+                    print(f"Replay with {ORACLE} {saved}", flush=True)
+                raise RuntimeError(check.stderr)
+            if check.stdout.strip() != f"{case}: {count} observations matched":
+                raise RuntimeError(f"unexpected oracle output {check.stdout}")
+    print(f"{driver} matched {expected:,} observations", flush=True)
+
+
 def compare(binaries):
     (ROOT / "build").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="lean-check-") as temporary:
         directory = Path(temporary)
+        compare_storage(binaries, directory)
         for driver in DRIVERS:
             path = directory / f"{driver}.txt"
             export(binaries / f"mazesoba_{driver}", path)
-            check = oracle(path)
-            if check.returncode:
-                saved = save_failure(path, check.stderr, ROOT / "build")
-                if saved:
-                    print(f"Replay with {ORACLE} {saved}", flush=True)
-                raise RuntimeError(check.stderr)
-            expected = coverage(path, driver)
-            if check.stdout.strip() != f"{path}: {expected} observations matched":
-                raise RuntimeError(f"unexpected oracle output {check.stdout}")
-            print(f"{driver} matched {expected:,} observations", flush=True)
+            compare_cases(path, driver)
             if driver == "lean_replay":
                 reject_corruption(path, directory)
             path.unlink()
@@ -237,7 +335,7 @@ def main():
     if args.bin_dir is None:
         run("cmake", "--preset", "release")
         run("cmake", "--build", "--preset", "release", "--target",
-            *(f"mazesoba_{name}" for name in DRIVERS))
+            *(f"mazesoba_{name}" for name in DRIVERS), "mazesoba_lean_storage")
     compare(args.bin_dir or ROOT / "build/release/tests")
 
 
