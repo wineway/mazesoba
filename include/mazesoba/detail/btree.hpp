@@ -1,5 +1,7 @@
 #pragma once
 
+#include <mazesoba/detail/node_search.hpp>
+#include <mazesoba/detail/node_shift.hpp>
 #include <mazesoba/detail/pool.hpp>
 #include <mazesoba/types.hpp>
 
@@ -12,7 +14,7 @@ namespace mazesoba::detail {
 
 // Each (price, level slot) occurs exactly once, including in internal
 // nodes. A node with k keys has either zero or k+1 children.
-template <representation Key, std::size_t NodeBytes = 256>
+template <representation Key, std::size_t NodeBytes = 256, tree_options Options = tree_options{}>
 class btree {
     // The header occupies one aligned key. Reserve one extra child link
     // and round the maximum key count down to an odd number for splitting.
@@ -31,18 +33,13 @@ class btree {
         index children[max_keys + 1];
 
         [[nodiscard]] unsigned lower_bound(Key key) const noexcept {
-            unsigned pos = 0;
-            while (pos < used && keys[pos] < key) {
-                ++pos;
-            }
-            return pos;
+            return node_lower_bound<Options.simd_search>(keys, used, key);
         }
 
         // Insert or remove the key together with the child to its right.
         void insert(unsigned pos, Key key, index slot, index right = none) noexcept {
             assert(used < max_keys && pos <= used && leaf == (right == none));
-            std::move_backward(keys + pos, keys + used, keys + used + 1);
-            std::move_backward(slots + pos, slots + used, slots + used + 1);
+            shift_entries<true, Options.masked_shifts>(keys, slots, pos, used);
             if (!leaf) {
                 std::move_backward(children + pos + 1, children + used + 1, children + used + 2);
                 children[pos + 1] = right;
@@ -52,11 +49,11 @@ class btree {
             ++used;
         }
 
+        template <bool Endpoint = false>
         void erase(unsigned pos) noexcept {
             assert(pos < used);
             --used;
-            std::move(keys + pos + 1, keys + used + 1, keys + pos);
-            std::move(slots + pos + 1, slots + used + 1, slots + pos);
+            shift_entries<false, Options.masked_shifts && !Endpoint>(keys, slots, pos, used);
             if (!leaf) {
                 std::move(children + pos + 2, children + used + 2, children + pos + 1);
             }
@@ -145,7 +142,7 @@ public:
         auto& leaf = nodes[Descending ? last_ : first_];
         // Internal entries in a B-tree are distinct from the leaf keys.
         if (leaf.used > minimum) {
-            leaf.erase(Descending ? leaf.used - 1U : 0U);
+            leaf.template erase<true>(Descending ? leaf.used - 1U : 0U);
             return;
         }
         pop_extreme<Descending>(nodes, nodes[root_]);
@@ -202,7 +199,7 @@ private:
         if (n.leaf) {
             const unsigned pos = Descending ? n.used - 1U : 0U;
             const std::pair entry{n.keys[pos], n.slots[pos]};
-            n.erase(pos);
+            n.template erase<true>(pos);
             return entry;
         }
         const unsigned pos = Descending ? n.used : 0U;

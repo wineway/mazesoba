@@ -1,5 +1,7 @@
 #pragma once
 
+#include <mazesoba/detail/node_search.hpp>
+#include <mazesoba/detail/node_shift.hpp>
 #include <mazesoba/detail/pool.hpp>
 #include <mazesoba/types.hpp>
 
@@ -11,7 +13,7 @@ namespace mazesoba::detail {
 
 // Internal entries store (maximum key of child, child slot). Leaf entries
 // store (price, level slot). All sparse price ranges share one arena.
-template <representation Key, std::size_t NodeBytes = 256>
+template <representation Key, std::size_t NodeBytes = 256, tree_options Options = tree_options{}>
 class bplus_tree {
 public:
     static constexpr std::size_t fanout =
@@ -33,27 +35,22 @@ private:
         }
 
         [[nodiscard]] unsigned lower_bound(Key key) const noexcept {
-            unsigned pos = 0;
-            while (pos < used && keys[pos] < key) {
-                ++pos;
-            }
-            return pos;
+            return node_lower_bound<Options.simd_search>(keys, used, key);
         }
 
         void insert(unsigned pos, Key key, index slot) noexcept {
             assert(used < fanout && pos <= used);
-            std::move_backward(keys + pos, keys + used, keys + used + 1);
-            std::move_backward(slots + pos, slots + used, slots + used + 1);
+            shift_entries<true, Options.masked_shifts>(keys, slots, pos, used);
             keys[pos] = key;
             slots[pos] = slot;
             ++used;
         }
 
+        template <bool Endpoint = false>
         void erase(unsigned pos) noexcept {
             assert(pos < used);
             --used;
-            std::move(keys + pos + 1, keys + used + 1, keys + pos);
-            std::move(slots + pos + 1, slots + used + 1, slots + pos);
+            shift_entries<false, Options.masked_shifts && !Endpoint>(keys, slots, pos, used);
         }
     };
     static_assert(sizeof(node) == NodeBytes);
@@ -153,11 +150,11 @@ public:
             auto& first = nodes[first_];
             // This leaf keeps its maximum, so no ancestor needs updating.
             if (first.used > minimum) {
-                first.erase(0);
+                first.template erase<true>(0);
                 return;
             }
         }
-        erase_from(nodes, root_, [](const node& n) { return Descending ? n.used - 1U : 0U; });
+        erase_from<true>(nodes, root_, [](const node& n) { return Descending ? n.used - 1U : 0U; });
         shrink_root(nodes);
     }
 
@@ -218,16 +215,17 @@ private:
         }
     }
 
+    template <bool Endpoint = false>
     void erase_from(arena& nodes, index id, const auto& position) noexcept {
         auto& parent = nodes[id];
         const auto pos = position(parent);
         assert(pos < parent.used);
         if (parent.leaf) {
-            parent.erase(pos);
+            parent.template erase<Endpoint>(pos);
             return;
         }
         auto& child = nodes[parent.slots[pos]];
-        erase_from(nodes, parent.slots[pos], position);
+        erase_from<Endpoint>(nodes, parent.slots[pos], position);
         parent.keys[pos] = child.maximum();
         if (child.used < minimum) {
             repair(nodes, parent, pos);

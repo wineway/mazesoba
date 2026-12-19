@@ -133,4 +133,8 @@ int main() {
     exercise<std::uint64_t, 512>();
     exercise<uint128_t, 512>();
     exercise<uint128_t, 768>();
+
+    constexpr tree_options both{.simd_search = true, .masked_shifts = true};
+    exercise_tree<std::uint64_t, detail::bplus_tree<std::uint64_t, 512, both>>();
+    exercise_tree<std::uint64_t, detail::btree<std::uint64_t, 512, both>>();
 }

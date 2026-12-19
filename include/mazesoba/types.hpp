@@ -40,6 +40,13 @@ enum class tree_kind : std::uint8_t { bplus, btree };
 
 enum class id_index_kind : std::uint8_t { linear, grouped };
 
+// Compile-time choices for sparse nodes. Unsupported targets use ordinary
+// comparisons and moves. These settings never enter a logical snapshot.
+struct tree_options {
+    bool simd_search{};
+    bool masked_shifts{};
+};
+
 struct cancel_order {
     order_id id;
     bool operator==(const cancel_order&) const = default;

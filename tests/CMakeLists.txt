@@ -4,6 +4,7 @@ function(mazesoba_test name)
 endfunction()
 
 mazesoba_test(tree)
+mazesoba_test(node_search)
 mazesoba_test(indices)
 mazesoba_test(order_book)
 mazesoba_test(differential)

@@ -9,13 +9,18 @@
 namespace mazesoba::detail {
 
 // Keep the same node byte budget for both trees at each key width.
-template <representation Key, tree_kind Kind, std::size_t Bytes = sizeof(Key) == 8 ? 512 : 768>
-using sparse_tree =
-    std::conditional_t<Kind == tree_kind::bplus, bplus_tree<Key, Bytes>, btree<Key, Bytes>>;
+template <representation Key>
+inline constexpr std::size_t price_node_bytes = sizeof(Key) == 8 ? 512 : 768;
 
-template <representation Key, bool UseHybrid = true, tree_kind Kind = tree_kind::bplus>
+template <representation Key, tree_kind Kind, std::size_t Bytes = price_node_bytes<Key>,
+          tree_options Options = tree_options{}>
+using sparse_tree = std::conditional_t<Kind == tree_kind::bplus, bplus_tree<Key, Bytes, Options>,
+                                       btree<Key, Bytes, Options>>;
+
+template <representation Key, bool UseHybrid = true, tree_kind Kind = tree_kind::bplus,
+          tree_options Options = tree_options{}>
 class price_index {
-    using tree = sparse_tree<Key, Kind>;
+    using tree = sparse_tree<Key, Kind, price_node_bytes<Key>, Options>;
 
     struct ranges {
         tree low;
@@ -146,9 +151,9 @@ private:
 };
 
 // Two trees share a single arena. No range tests or bitmap state in this specialization.
-template <representation Key, tree_kind Kind>
-class price_index<Key, false, Kind> {
-    using tree = sparse_tree<Key, Kind>;
+template <representation Key, tree_kind Kind, tree_options Options>
+class price_index<Key, false, Kind, Options> {
+    using tree = sparse_tree<Key, Kind, price_node_bytes<Key>, Options>;
 
 public:
     price_index(index capacity, Key, index, std::pmr::memory_resource* resource)

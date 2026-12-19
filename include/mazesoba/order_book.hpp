@@ -35,7 +35,7 @@ struct memory_usage {
 template <unsigned PricePrecision, unsigned QuantityPrecision,
           representation PriceRep = std::uint64_t, representation QuantityRep = std::uint64_t,
           bool UseHybrid = true, tree_kind Tree = tree_kind::bplus,
-          id_index_kind IdIndex = id_index_kind::linear>
+          id_index_kind IdIndex = id_index_kind::linear, tree_options Options = tree_options{}>
     requires(PricePrecision <= std::numeric_limits<PriceRep>::digits10 &&
              QuantityPrecision <= std::numeric_limits<QuantityRep>::digits10 &&
              (Tree == tree_kind::bplus || Tree == tree_kind::btree) &&
@@ -49,6 +49,7 @@ public:
     static constexpr bool use_hybrid = UseHybrid;
     static constexpr tree_kind sparse_tree = Tree;
     static constexpr id_index_kind id_policy = IdIndex;
+    static constexpr tree_options node_policy = Options;
 
     using typename types::apply_result;
     using typename types::command;
@@ -429,7 +430,7 @@ private:
     std::conditional_t<IdIndex == id_index_kind::linear, detail::id_index,
                        detail::grouped_id_index<>>
         ids_;
-    detail::price_index<PriceRep, UseHybrid, Tree> prices_;
+    detail::price_index<PriceRep, UseHybrid, Tree, Options> prices_;
 };
 
 } // namespace mazesoba
