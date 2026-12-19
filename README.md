@@ -290,6 +290,7 @@ The caller chooses span boundaries for scheduling and committed log progress.
 
 ## Verification and performance
 
+- [Batch optimization plan for ready commands, sparse trees and snapshot restore](docs/batch-optimization-plan.md)
 - [Order book index optimization plan](docs/index-optimization-plan.md)
 - [SIMD options, benchmark results and reproduction](docs/simd-performance.md)
 - [Why P99.9 reached 9 microseconds at one million orders](docs/million-order-tail.md)
