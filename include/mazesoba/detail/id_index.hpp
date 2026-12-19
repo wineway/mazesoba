@@ -6,6 +6,10 @@
 #include <algorithm>
 #include <bit>
 
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+
 namespace mazesoba::detail {
 
 struct id_location {
@@ -17,10 +21,20 @@ struct id_location {
 // The same unsigned operations mix one ID or several independent lanes.
 template <class Word>
 constexpr Word mix_bits(Word x) noexcept {
+    const auto left = [](Word value, int bits) -> Word {
+#if defined(__aarch64__) && defined(__ARM_NEON)
+        if constexpr (std::same_as<Word, uint64x2_t>) {
+            // Clang can otherwise extract both lanes for scalar shifted adds.
+            // A broadcast shift count keeps both steps in NEON registers.
+            return vshlq_u64(value, vdupq_n_s64(bits));
+        }
+#endif
+        return value << bits;
+    };
     x ^= x >> 32;
-    x += x << 11;
+    x += left(x, 11);
     x ^= x >> 15;
-    x += x << 7;
+    x += left(x, 7);
     x ^= x >> 12;
     x ^= x >> 5;
     return x;

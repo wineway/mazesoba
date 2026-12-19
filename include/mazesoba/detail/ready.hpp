@@ -16,8 +16,8 @@ using hash_block = std::array<std::uint64_t, 8>;
 using hash_pack [[gnu::vector_size(64)]] = std::uint64_t;
 #elif defined(__GNUC__) && defined(__AVX2__)
 using hash_pack [[gnu::vector_size(32)]] = std::uint64_t;
-#elif defined(__GNUC__) && defined(__aarch64__) && defined(__ARM_NEON)
-using hash_pack [[gnu::vector_size(16)]] = std::uint64_t;
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+using hash_pack = uint64x2_t;
 #else
 using hash_pack = std::uint64_t;
 #endif
