@@ -90,6 +90,33 @@ theorem cancel_exact (h : WF cfg s) (o : Order) (mem : o ∈ s.orders) :
   simp only [step, cancel, if_pos id]
   exact ⟨trivial, removed, none, vol⟩
 
+theorem cancel_unknown (cfg : Config) {id : Nat} (absent : id ∉ s.ids) :
+    step cfg s (.cancel id) = silent s .unknown_id := by
+  simp [step, cancel, absent]
+
+/-- Even a previously full book can accept a valid new order with the
+cancelled ID at the very next command, at any price and on either side. -/
+theorem cancel_reuse (h : WF cfg s) {o t : Order} (mem : o ∈ s.orders)
+    (valid : t.Valid cfg) (same : t.id = o.id) (d : Side) :
+    let b := (step cfg s (.cancel o.id)).book
+    (step cfg b (.limit ⟨d.byte, t⟩)).result.code = .accepted := by
+  obtain ⟨cancelled, removed, absent, _⟩ := cancel_exact h o mem
+  let b := (step cfg s (.cancel o.id)).book
+  have wf : WF cfg b := by simpa [b, cancelled, silent] using erase_wf h o.id
+  have shorter : b.orders.length < s.orders.length := by
+    rw [show b.orders = _ from removed]
+    exact List.length_filter_lt_length_iff_exists.mpr ⟨o, mem, by simp⟩
+  have room : b.size < cfg.capacity := by
+    have cap : s.size ≤ cfg.capacity := h.capacity
+    simpa [Book.size, Book.orders] using Nat.lt_of_lt_of_le shorter
+      (show s.orders.length ≤ cfg.capacity by simpa [Book.size, Book.orders] using cap)
+  have ok : ¬ atCapacity cfg b d t := fun full => Nat.ne_of_lt room full.1
+  have fits := Nat.not_lt.mp (mt (proposal_overflow wf d valid.2.2).mp ok)
+  have fresh : t.id ∉ b.ids := same.symm ▸ absent
+  change (step cfg b (.limit ⟨d.byte, t⟩)).result.code = .accepted
+  simp [step, Nat.ne_of_gt valid.2.1, Nat.ne_of_gt valid.2.2, fresh, execute,
+    Nat.not_lt_of_ge fits]
+
 theorem accepted_form {e : Entry}
     (accepted : (step cfg s (.limit e)).result.code = .accepted) :
     ∃ d, direction e.side = some d ∧ e.order.id ∉ s.ids ∧
