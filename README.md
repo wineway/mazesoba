@@ -291,6 +291,7 @@ The caller chooses span boundaries for scheduling and committed log progress.
 - [SIMD research for B+ trees and B-trees, including search, shifts and compression](docs/simd-tree-research.md)
 - [Index policies, prefetch distances and trace replay](docs/index-performance.md)
 - [State transitions and proof goals for Lean](docs/semantics.md)
+- [Lean verification plan, proof boundaries and acceptance tests](docs/lean-proof-plan.md)
 - [Independent reference model](tests/reference.hpp), [randomized differential and replay tests](tests/differential.cpp), and [finite-state enumeration](tests/exhaustive.cpp)
 - [Benchmark methodology, results, and configuration guidance](docs/performance.md)
 - [ID maps, price indexes, bitmaps and pools compared with Boost, Abseil and Folly](docs/containers.md)

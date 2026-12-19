@@ -292,5 +292,5 @@ boundary. After recovery it replays only later committed commands. Given
 yields identical states and outputs at each step. Use a discard sink during replay to
 avoid publishing trades twice.
 
-This document specifies the model and its proof obligations. The Lean proofs remain
-future work.
+The [Lean verification plan](lean-proof-plan.md) maps these obligations to proposed
+theorems, implementation models and C++ comparison tests. The proofs remain future work.
