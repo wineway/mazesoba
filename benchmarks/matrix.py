@@ -69,7 +69,7 @@ def summarize(rows, tail=False):
         values = [row[key] for row in rows]
         if key in (
             "cpu", "bits", "workload", "orders", "ops", "hot_pct", "tree", "hybrid",
-            "width", "prefetch", "ids", "maker", "start", "fills", "live", "digest",
+            "width", "prefetch", "ids", "maker", "start", "fills", "live", "digest", "profile",
         ):
             if len(set(values)) != 1:
                 raise RuntimeError(f"inconsistent {key} in repeated measurements")

@@ -1,4 +1,5 @@
 #include "counters.hpp"
+#include "simd_profiles.hpp"
 #include "workload.hpp"
 
 #include <algorithm>
@@ -55,6 +56,26 @@ struct measurements {
 template <bool Latency, class Book>
 void apply_batch(Book& book, const std::vector<typename Book::command>& batch, unsigned lookahead,
                  digest& result, measurements& m) {
+    if constexpr (profiles::selected.ready) {
+        // Charge preparation to the first command that performs it. The
+        // second pass times one command through its result callback.
+        clock::time_point start;
+        if constexpr (Latency) {
+            start = clock::now();
+        }
+        book.template apply_ready<profiles::selected.hash, profiles::selected.hints>(
+            batch,
+            [&](const auto& out) noexcept {
+                result.consume(out);
+                if constexpr (Latency) {
+                    const auto stop = clock::now();
+                    m.latency.push_back(std::chrono::duration_cast<ns>(stop - start).count());
+                    start = clock::now();
+                }
+            },
+            result);
+        return;
+    }
     for (std::size_t i = 0; i < batch.size(); ++i) {
         clock::time_point start;
         if constexpr (Latency) {
@@ -153,7 +174,7 @@ void run(const options& cfg) {
                  "ns_per_op,ops_per_s,p50_ns,p99_ns,"
                  "p999_ns,order_bytes,level_bytes,id_bytes,dense_bytes,tree_bytes,total_bytes,"
                  "cycles,instructions,cache_references,cache_misses,branches,branch_misses,"
-                 "fills,live,digest\n"
+                 "fills,live,digest,profile\n"
               << cfg.cpu << ',' << cfg.bits << ',' << cfg.workload << ',' << cfg.orders << ','
               << input.timed_ops << ',' << (cfg.trace_path.empty() ? std::to_string(cfg.hit) : "")
               << ',' << tree << ',' << (Book::use_hybrid ? "on" : "off") << ',' << cfg.width << ','
@@ -169,16 +190,18 @@ void run(const options& cfg) {
             std::cout << count;
         }
     }
-    std::cout << ',' << throughput.fills << ',' << throughput.live << ',' << throughput.hash
-              << '\n';
+    std::cout << ',' << throughput.fills << ',' << throughput.live << ',' << throughput.hash << ','
+              << profiles::selected.name << '\n';
 }
 
 template <class Price, class Quantity, mazesoba::tree_kind Tree, mazesoba::id_index_kind Ids>
 void select_index(const options& cfg) {
     if (cfg.hybrid == "on" || (cfg.hybrid == "auto" && cfg.width != 0)) {
-        run<mazesoba::order_book<2, 3, Price, Quantity, true, Tree, Ids>>(cfg);
+        run<mazesoba::order_book<2, 3, Price, Quantity, true, Tree, Ids, profiles::selected.nodes,
+                                 profiles::selected.maker>>(cfg);
     } else {
-        run<mazesoba::order_book<2, 3, Price, Quantity, false, Tree, Ids>>(cfg);
+        run<mazesoba::order_book<2, 3, Price, Quantity, false, Tree, Ids, profiles::selected.nodes,
+                                 profiles::selected.maker>>(cfg);
     }
 }
 
@@ -196,7 +219,11 @@ void select_tree(const options& cfg) {
 template <class Price, class Quantity>
 void select_ids(const options& cfg) {
     if (cfg.ids == "linear") {
-        select_tree<Price, Quantity, mazesoba::id_index_kind::linear>(cfg);
+        if constexpr (profiles::selected.maker == mazesoba::maker_lookup::by_id) {
+            select_tree<Price, Quantity, mazesoba::id_index_kind::linear>(cfg);
+        } else {
+            throw std::invalid_argument("maker location profiles require --ids=grouped");
+        }
     } else if (cfg.ids == "grouped") {
         select_tree<Price, Quantity, mazesoba::id_index_kind::grouped>(cfg);
     } else {
@@ -322,6 +349,12 @@ int main_impl(int argc, char** argv) {
         }
     }
 
+    if (profiles::selected.ready && cfg.prefetch != 8) {
+        throw std::invalid_argument("ready profiles require --prefetch=8");
+    }
+    if (profiles::selected.nodes.split_prices && !cfg.bits.starts_with("128/")) {
+        throw std::invalid_argument("split profiles require a 128-bit price");
+    }
     cfg.cpu = pin_cpu(cfg.cpu);
     using u128 = mazesoba::uint128_t;
     if (cfg.bits == "64/64") {

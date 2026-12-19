@@ -37,6 +37,7 @@ def exercise(path):
                   f"--ids={ids}", f"--prefetch={distance}", *options)
         assert (row["ops"], row["fills"], row["live"]) == ("517", "2", "1")
         assert row["ids"] == ids and row["prefetch"] == str(distance)
+        assert row["profile"] == "control"
         assert row["hybrid"] == ("on" if dense else "off")
         digests.add(row["digest"])
     assert len(digests) == 1
