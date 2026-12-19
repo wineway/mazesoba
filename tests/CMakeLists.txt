@@ -13,6 +13,8 @@ mazesoba_test(allocation)
 mazesoba_test(exhaustive)
 
 if(MAZESOBA_BUILD_BENCHMARKS)
+    # The large replay check consumes logs from benchmarks/simd_matrix.py.
+    mazesoba_executable(mazesoba_simd_replay EXCLUDE_FROM_ALL simd_replay.cpp)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
         add_test(NAME benchmark_replay COMMAND Python3::Interpreter
