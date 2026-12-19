@@ -14,7 +14,10 @@ the audit. Theorem checking itself uses the Lean kernel. -/
 #print axioms Mazesoba.Storage.init_rep
 #print axioms Mazesoba.Storage.get_level_allocates
 #print axioms Mazesoba.Storage.observe_rep
-#print axioms Mazesoba.Storage.Id.lookup_equiv
+#print axioms Mazesoba.Storage.Id.Fields.add_valid
+#print axioms Mazesoba.Storage.Id.Fields.remove_valid
+#print axioms Mazesoba.Storage.Id.Fields.lookup_ok
+#print axioms Mazesoba.Storage.Id.Fields.maker_ok
 #print axioms Mazesoba.Storage.Node.lower_rank
 #print axioms Mazesoba.Storage.Index.pop_best
 #print axioms Mazesoba.Storage.concrete_ok
@@ -79,6 +82,28 @@ example (r : Rep cfg b s) (id : Nat) :
 example {n : Nat} {table : Id.Table} (ok : Id.OK p.ids n table) (id hash : Nat) :
     Id.lookupWith p n table id hash = Id.lookupHash p.ids n table id hash :=
   Id.lookup_equiv ok id hash
+
+example (r : Rep cfg b s) (id hash : Nat) :
+    Id.lookupUsing b.fields.count p cfg.capacity b.ids id hash =
+      Id.lookupHash p.ids cfg.capacity b.ids id hash :=
+  Id.Fields.lookup_ok r.fields r.ids id hash
+
+example (r : Rep cfg b s) {x : Id.Cell} (live : x ∈ b.ids) :
+    Id.makerUsing b.fields.count p cfg.capacity b.ids x.key x.slot
+      (b.fields.saved x.slot) = some x :=
+  Id.Fields.maker_ok r.fields r.ids r.cfgOK.2.2.1 r.cfgOK.2.2.2 live
+
+example {m : Maker} {n : Nat} {table : Id.Table} {f : Id.Fields} {x : Id.Cell}
+    (v : Id.Fields.Valid m n table f) (high : n < 2^32) (room : table.length < n)
+    (live : x.addr.Inside (.grouped m) n) (free : x.slot ∉ table.map Id.Cell.slot) :
+    ∃ out, Id.Fields.add m n f x = some out ∧ Id.Fields.Valid m n (x :: table) out :=
+  Id.Fields.add_valid v high room live free
+
+example {m : Maker} {n : Nat} {table : Id.Table} {f : Id.Fields} {x : Id.Cell}
+    (v : Id.Fields.Valid m n table f) (high : n < 2^32)
+    (ok : Id.Sane (.grouped m) n table) (mem : x ∈ table) :
+    ∃ out, Id.Fields.remove m n f x = some out ∧ Id.Fields.Valid m n (table.erase x) out :=
+  Id.Fields.remove_valid v high ok mem
 
 example (t : Target) (bytes : Nat → Nat) (tag i : Nat) :
     (Id.tagMask t bytes tag).testBit i = true ↔ i < 12 ∧ bytes i = tag :=
@@ -189,7 +214,15 @@ run_cmd do
     ``Mazesoba.Storage.Id.hint_new, ``Mazesoba.Storage.Id.slot_probe,
     ``Mazesoba.Storage.Id.mask_equivalence, ``Mazesoba.Storage.Id.tagMask_iff,
     ``Mazesoba.Storage.Id.counters_inert, ``Mazesoba.Storage.Id.clear_first,
+    ``Mazesoba.Storage.Id.lanes_ok, ``Mazesoba.Storage.Id.first_lane,
     ``Mazesoba.Storage.Id.active_lane, ``Mazesoba.Storage.Id.free_equiv,
+    ``Mazesoba.Storage.Id.Counters.walk_ok, ``Mazesoba.Storage.Id.Counters.add,
+    ``Mazesoba.Storage.Id.Counters.sub, ``Mazesoba.Storage.Id.Fields.clear_valid,
+    ``Mazesoba.Storage.Id.Fields.add_valid, ``Mazesoba.Storage.Id.Fields.remove_valid,
+    ``Mazesoba.Storage.Id.Fields.probe, ``Mazesoba.Storage.Id.Fields.lookup,
+    ``Mazesoba.Storage.Id.Fields.maker, ``Mazesoba.Storage.Id.Fields.clear_ok,
+    ``Mazesoba.Storage.Id.Fields.reserve_ok, ``Mazesoba.Storage.Id.Fields.release_ok,
+    ``Mazesoba.Storage.Id.Fields.lookup_ok, ``Mazesoba.Storage.Id.Fields.maker_ok,
     ``Mazesoba.Storage.Id.probe_equiv, ``Mazesoba.Storage.Id.lookup_equiv,
     ``Mazesoba.Storage.Id.maker_equiv, ``Mazesoba.Storage.Node.scalar_rank,
     ``Mazesoba.Storage.Node.load_safe, ``Mazesoba.Storage.Node.avx512_rank,
@@ -252,10 +285,14 @@ run_cmd do
     if file.extension != some "lean" then continue
     let mod := (String.intercalate "." (file.withExtension "").components).toName
     if (env.getModuleIdx? mod).isNone then throwError "module omitted from Mazesoba.lean: {mod}"
+  unless roots.toList.Nodup do throwError "duplicate theorem in the audit"
   for name in roots do
     unless (env.find? name).any (·.isTheorem) do
       throwError "missing theorem {name}"
   let allowed := #[``propext, ``Classical.choice, ``Quot.sound]
+  -- Share the visited set across roots. Each dependency is traversed once
+  -- with the same kernel environment and allowlist as #print axioms.
+  let mut audited : CollectAxioms.State := {}
   let mut count := 0
   for (name, info) in env.constants do
     let inLibrary := (env.getModuleIdxFor? name).any fun idx =>
@@ -265,7 +302,8 @@ run_cmd do
     -- environment. These internal code generation artifacts cannot justify a proof.
     if info.isUnsafe && name.isInternal then continue
     if let .axiomInfo _ := info then throwError "undeclared assumption {name}"
-    for ax in ← collectAxioms name do
+    audited := ((CollectAxioms.collect name).run env).run audited |>.2
+    for ax in audited.axioms do
       unless allowed.contains ax do throwError "{name} depends on {ax}"
     if info.isTheorem then count := count + 1
   if count < roots.size then throwError "incomplete audit"
