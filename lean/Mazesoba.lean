@@ -9,3 +9,4 @@ import Mazesoba.Storage.Links
 import Mazesoba.Storage.PriceEdit
 import Mazesoba.Storage.Maker
 import Mazesoba.Storage.Execute
+import Mazesoba.Storage.Restore

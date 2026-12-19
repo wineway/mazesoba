@@ -4,7 +4,7 @@ namespace Mazesoba
 
 variable {cfg : Config} {s : Book} {es : List Entry}
 
-private theorem valid_direction {b : UInt8} {d : Side} (h : direction b = some d) :
+theorem valid_direction {b : UInt8} {d : Side} (h : direction b = some d) :
     b = d.byte := by
   unfold direction at h
   split at h
@@ -19,7 +19,7 @@ private theorem ordered_append (s : Book) (d : Side) (o : Order) :
   cases d <;> cases he : s.asks <;> simp [he, Book.entries, entryBefore, inSequence, uncrossed, Book.side, Side.flip,
     Side.byte, before, List.all_eq_true, or_imp, forall_and, and_comm, and_left_comm, and_assoc]
 
-private theorem snoc_entries (s : Book) (d : Side) (o : Order)
+theorem snoc_entries (s : Book) (d : Side) (o : Order)
     (ordered : inSequence s d o = true) :
     (snoc s d o).entries = s.entries ++ [⟨d.byte, o⟩] := by
   cases d with
