@@ -1,7 +1,6 @@
 #pragma once
 
-#include <mazesoba/detail/node_search.hpp>
-#include <mazesoba/detail/node_shift.hpp>
+#include <mazesoba/detail/node_keys.hpp>
 #include <mazesoba/detail/pool.hpp>
 #include <mazesoba/types.hpp>
 
@@ -26,7 +25,7 @@ private:
         index prev, next;
         std::uint8_t used;
         bool leaf;
-        Key keys[fanout];
+        node_keys<Key, fanout, Options> keys;
         index slots[fanout];
 
         [[nodiscard]] Key maximum() const noexcept {
@@ -35,13 +34,13 @@ private:
         }
 
         [[nodiscard]] unsigned lower_bound(Key key) const noexcept {
-            return node_lower_bound<Options.simd_search>(keys, used, key);
+            return keys.lower_bound(used, key);
         }
 
         void insert(unsigned pos, Key key, index slot) noexcept {
             assert(used < fanout && pos <= used);
-            shift_entries<true, Options.masked_shifts>(keys, slots, pos, used);
-            keys[pos] = key;
+            keys.template shift<true>(slots, pos, used);
+            keys.set(pos, key);
             slots[pos] = slot;
             ++used;
         }
@@ -50,7 +49,7 @@ private:
         void erase(unsigned pos) noexcept {
             assert(pos < used);
             --used;
-            shift_entries<false, Options.masked_shifts && !Endpoint>(keys, slots, pos, used);
+            keys.template shift<false, Endpoint>(slots, pos, used);
         }
     };
     static_assert(sizeof(node) == NodeBytes);
@@ -121,7 +120,7 @@ public:
                 pos += key > parent.keys[pos];
             }
             if (key > parent.keys[pos]) {
-                parent.keys[pos] = key;
+                parent.keys.set(pos, key);
             }
             id = parent.slots[pos];
         }
@@ -186,7 +185,7 @@ private:
         auto& left = nodes[left_id];
         const auto right_id = allocate(nodes, left.leaf);
         auto& right = nodes[right_id];
-        std::copy_n(left.keys + minimum, minimum, right.keys);
+        right.keys.copy_from(0, left.keys, minimum, minimum);
         std::copy_n(left.slots + minimum, minimum, right.slots);
         left.used = right.used = minimum;
         if (left.leaf) {
@@ -199,7 +198,7 @@ private:
                 nodes[right.next].prev = right_id;
             }
         }
-        parent.keys[pos] = left.maximum();
+        parent.keys.set(pos, left.maximum());
         parent.insert(pos + 1, right.maximum(), right_id);
     }
 
@@ -226,7 +225,7 @@ private:
         }
         auto& child = nodes[parent.slots[pos]];
         erase_from<Endpoint>(nodes, parent.slots[pos], position);
-        parent.keys[pos] = child.maximum();
+        parent.keys.set(pos, child.maximum());
         if (child.used < minimum) {
             repair(nodes, parent, pos);
         }
@@ -242,7 +241,7 @@ private:
         auto& left = nodes[left_id];
         auto& right = nodes[right_id];
         if (unsigned(left.used) + right.used <= fanout) {
-            std::copy_n(right.keys, right.used, left.keys + left.used);
+            left.keys.copy_from(left.used, right.keys, 0, right.used);
             std::copy_n(right.slots, right.used, left.slots + left.used);
             left.used += right.used;
             if (left.leaf) {
@@ -262,7 +261,7 @@ private:
             right.insert(0, left.maximum(), left.slots[left.used - 1]);
             --left.used;
         }
-        parent.keys[pos] = left.maximum();
+        parent.keys.set(pos, left.maximum());
         // Borrowing never changes the right sibling's maximum.
     }
 

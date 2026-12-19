@@ -92,7 +92,8 @@ void check() {
 } // namespace
 
 int main() {
-    constexpr tree_options options{.simd_search = true, .masked_shifts = true};
+    constexpr tree_options options{
+        .simd_search = true, .masked_shifts = true, .split_prices = true};
     check<order_book<2, 3>>();
     check<order_book<2, 3, u64, uint128_t, false, tree_kind::btree, id_index_kind::grouped, options,
                      maker_lookup::bucket>>();

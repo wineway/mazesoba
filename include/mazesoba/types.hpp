@@ -51,6 +51,7 @@ enum class prefetch_schedule : std::uint8_t { block, staggered };
 struct tree_options {
     bool simd_search{};
     bool masked_shifts{};
+    bool split_prices{};
 };
 
 struct cancel_order {

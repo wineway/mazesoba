@@ -137,4 +137,8 @@ int main() {
     constexpr tree_options both{.simd_search = true, .masked_shifts = true};
     exercise_tree<std::uint64_t, detail::bplus_tree<std::uint64_t, 512, both>>();
     exercise_tree<std::uint64_t, detail::btree<std::uint64_t, 512, both>>();
+    constexpr tree_options split{.simd_search = true, .split_prices = true};
+    exercise_tree<uint128_t, detail::bplus_tree<uint128_t, 768, split>>();
+    exercise_tree<uint128_t, detail::btree<uint128_t, 768, split>>();
+    exercise_tree<uint128_t, detail::btree<uint128_t, 128, split>>();
 }

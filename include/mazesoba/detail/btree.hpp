@@ -1,7 +1,6 @@
 #pragma once
 
-#include <mazesoba/detail/node_search.hpp>
-#include <mazesoba/detail/node_shift.hpp>
+#include <mazesoba/detail/node_keys.hpp>
 #include <mazesoba/detail/pool.hpp>
 #include <mazesoba/types.hpp>
 
@@ -28,23 +27,23 @@ class btree {
         index next; // Free list link, unused while live.
         std::uint8_t used;
         bool leaf;
-        Key keys[max_keys];
+        node_keys<Key, max_keys, Options> keys;
         index slots[max_keys];
         index children[max_keys + 1];
 
         [[nodiscard]] unsigned lower_bound(Key key) const noexcept {
-            return node_lower_bound<Options.simd_search>(keys, used, key);
+            return keys.lower_bound(used, key);
         }
 
         // Insert or remove the key together with the child to its right.
         void insert(unsigned pos, Key key, index slot, index right = none) noexcept {
             assert(used < max_keys && pos <= used && leaf == (right == none));
-            shift_entries<true, Options.masked_shifts>(keys, slots, pos, used);
+            keys.template shift<true>(slots, pos, used);
             if (!leaf) {
                 std::move_backward(children + pos + 1, children + used + 1, children + used + 2);
                 children[pos + 1] = right;
             }
-            keys[pos] = key;
+            keys.set(pos, key);
             slots[pos] = slot;
             ++used;
         }
@@ -53,7 +52,7 @@ class btree {
         void erase(unsigned pos) noexcept {
             assert(pos < used);
             --used;
-            shift_entries<false, Options.masked_shifts && !Endpoint>(keys, slots, pos, used);
+            keys.template shift<false, Endpoint>(slots, pos, used);
             if (!leaf) {
                 std::move(children + pos + 2, children + used + 2, children + pos + 1);
             }
@@ -169,7 +168,7 @@ private:
         auto& left = nodes[left_id];
         const auto right_id = allocate(nodes, left.leaf);
         auto& right = nodes[right_id];
-        std::copy_n(left.keys + minimum + 1, minimum, right.keys);
+        right.keys.copy_from(0, left.keys, minimum + 1, minimum);
         std::copy_n(left.slots + minimum + 1, minimum, right.slots);
         if (!left.leaf) {
             std::copy_n(left.children + minimum + 1, minimum + 1, right.children);
@@ -220,7 +219,7 @@ private:
         auto& child = nodes[n.children[pos]];
         if (pos < n.used && n.keys[pos] == key) {
             const auto [price, slot] = pop_extreme<true>(nodes, child);
-            n.keys[pos] = price;
+            n.keys.set(pos, price);
             n.slots[pos] = slot;
         } else {
             erase_from(nodes, child, key);
@@ -240,10 +239,10 @@ private:
         auto& left = nodes[left_id];
         auto& right = nodes[right_id];
         if (unsigned(left.used) + right.used + 1 <= max_keys) {
-            left.keys[left.used] = parent.keys[pos];
+            left.keys.set(left.used, parent.keys[pos]);
             left.slots[left.used] = parent.slots[pos];
             ++left.used;
-            std::copy_n(right.keys, right.used, left.keys + left.used);
+            left.keys.copy_from(left.used, right.keys, 0, right.used);
             std::copy_n(right.slots, right.used, left.slots + left.used);
             if (!left.leaf) {
                 std::copy_n(right.children, right.used + 1, left.children + left.used);
@@ -256,7 +255,7 @@ private:
         } else if (deficient == pos) {
             left.insert(left.used, parent.keys[pos], parent.slots[pos],
                         right.leaf ? none : right.children[0]);
-            parent.keys[pos] = right.keys[0];
+            parent.keys.set(pos, right.keys[0]);
             parent.slots[pos] = right.slots[0];
             if (!right.leaf) {
                 right.children[0] = right.children[1];
@@ -269,7 +268,7 @@ private:
                 right.children[0] = left.children[left.used];
             }
             --left.used;
-            parent.keys[pos] = left.keys[left.used];
+            parent.keys.set(pos, left.keys[left.used]);
             parent.slots[pos] = left.slots[left.used];
         }
     }

@@ -1,6 +1,5 @@
 #include "check.hpp"
-#include <mazesoba/detail/node_search.hpp>
-#include <mazesoba/detail/node_shift.hpp>
+#include <mazesoba/detail/node_keys.hpp>
 
 #include <algorithm>
 #include <array>
@@ -18,10 +17,13 @@ void check_bounds() {
     constexpr Key mid = top / 2 + 1;
     constexpr Key word = Key{1} << (sizeof(Key) * 4);
     Key keys[N];
+    constexpr tree_options split{.simd_search = true, .split_prices = true};
+    detail::node_keys<Key, N, split> columns;
+    static_assert(sizeof(columns) == sizeof(keys) && alignof(decltype(columns)) == alignof(Key));
     for (unsigned rep = 0; rep < 20; ++rep) {
         for (unsigned used = 0; used <= N; ++used) {
             for (auto& k : keys) {
-                switch (rep % 5) {
+                switch (rep % 6) {
                 case 0:
                     k = random() % 23;
                     break;
@@ -34,16 +36,24 @@ void check_bounds() {
                 case 3:
                     k = top - random() % 512;
                     break;
+                case 4:
+                    k = word * (random() % 4) + random() % word;
+                    break;
                 default:
                     k = (Key{random()} << (sizeof(Key) * 4)) | (random() % word);
                 }
             }
             std::stable_sort(keys, keys + used);
+            for (unsigned i = 0; i < N; ++i) {
+                columns.set(i, keys[i]);
+                CHECK(columns[i] == keys[i]);
+            }
             auto check = [&](Key q) {
                 const auto pos =
                     static_cast<unsigned>(std::lower_bound(keys, keys + used, q) - keys);
                 CHECK(detail::scalar_lower_bound(keys, used, q) == pos);
                 CHECK(detail::node_lower_bound<true>(keys, used, q) == pos);
+                CHECK(columns.lower_bound(used, q) == pos);
             };
             for (Key q : std::array<Key, 8>{0, 1, top, mid - 1, mid, mid + 1, word - 1, word}) {
                 check(q);
