@@ -1,5 +1,9 @@
 # B+ tree, B-tree, and hybrid index performance
 
+The [container comparison](containers.md) measures individual indexes against
+Boost, Abseil and Folly. The measurements below cover the native order book
+and its two tree implementations.
+
 ## Choosing an index
 
 The synthetic churn benchmark covered three capacities, five hot price probabilities, and

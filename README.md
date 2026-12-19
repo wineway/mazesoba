@@ -17,8 +17,10 @@ ctest --preset debug
 ./build/debug/mazesoba_example
 ```
 
-The `release` preset also builds the benchmarks. The `asan` preset enables AddressSanitizer
-and UndefinedBehaviorSanitizer. To embed the library in another CMake project, use
+The `release` preset also builds the order book and tree benchmarks. The optional
+[container comparison](docs/containers.md#reproduce) requires Boost, Abseil and Folly.
+The `asan` preset enables AddressSanitizer and UndefinedBehaviorSanitizer.
+To embed the library in another CMake project, use
 `add_subdirectory(mazesoba)` and link against `mazesoba::mazesoba`. Tests, examples, and
 benchmarks default to off when Mazesoba is a subproject.
 
@@ -171,3 +173,4 @@ numbers. The core has no link-time dependency on a coroutine library, a log libr
 - [State transitions and proof goals for Lean](docs/semantics.md)
 - [Independent reference model](tests/reference.hpp), [randomized differential and replay tests](tests/differential.cpp), and [finite-state enumeration](tests/exhaustive.cpp)
 - [Benchmark methodology, results, and configuration guidance](docs/performance.md)
+- [ID maps, price indexes, bitmaps and pools compared with Boost, Abseil and Folly](docs/containers.md)

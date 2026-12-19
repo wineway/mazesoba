@@ -12,6 +12,7 @@ target_include_directories(mazesoba INTERFACE "$<BUILD_INTERFACE:${CMAKE_CURRENT
 option(MAZESOBA_BUILD_EXAMPLES "Build the standalone example" ${PROJECT_IS_TOP_LEVEL})
 option(MAZESOBA_BUILD_TESTS "Build unit and differential tests" ${PROJECT_IS_TOP_LEVEL})
 option(MAZESOBA_BUILD_BENCHMARKS "Build order book benchmarks" OFF)
+option(MAZESOBA_BUILD_CONTAINER_BENCHMARKS "Compare indexes with Boost, Abseil and Folly" OFF)
 
 function(mazesoba_executable target)
     add_executable(${target} ${ARGN})
@@ -35,4 +36,8 @@ if(MAZESOBA_BUILD_BENCHMARKS)
     foreach(target IN ITEMS mazesoba_bench mazesoba_tree_bench)
         target_compile_options(${target} PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-g>)
     endforeach()
+endif()
+
+if(MAZESOBA_BUILD_CONTAINER_BENCHMARKS)
+    add_subdirectory(benchmarks/containers)
 endif()
