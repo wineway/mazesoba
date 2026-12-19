@@ -1,4 +1,4 @@
-import Mazesoba.Replay
+import Mazesoba.Bounded
 
 /-! Streaming, test-only reader for the C++ fixtures. No arithmetic uses floating point. -/
 
@@ -27,8 +27,7 @@ def width : Parser Width := do
 
 def config : Parser Config := do
   let cfg : Config := ⟨← unsigned 8, ← unsigned 8, ← width, ← width, ← unsigned 32⟩
-  unless cfg.capacity > 0 ∧ cfg.pricePrecision ≤ cfg.priceWidth.digits ∧
-      cfg.qtyPrecision ≤ cfg.qtyWidth.digits do throw "invalid configuration"
+  unless CfgOK cfg do throw "invalid configuration"
   return cfg
 
 def entry (cfg : Config) : Parser Entry := do
@@ -109,7 +108,10 @@ def evaluate (cfg : Config) (s : Book) (tokens : List String) :
     let (err, next) := restore cfg s (← parse (snapshot cfg) fields)
     return (next, s!" E {errorCode err}" ++ observe next)
   | "A" :: fields =>
-    let (next, events) := run cfg s (← parse (rest (command cfg)) fields)
+    let cmds ← parse (rest (command cfg)) fields
+    let (next, events) := run cfg s cmds
+    let words := Words.wRun (Words.encodeBook cfg s) (cmds.map (Words.encodeCommand cfg))
+    unless words = (next, events) do throw "bounded ready-span mismatch"
     return (next, showEvents events ++ observe next)
   | _ =>
     let cmd ← parse (command cfg) tokens
@@ -118,6 +120,8 @@ def evaluate (cfg : Config) (s : Book) (tokens : List String) :
       | .cancel id => id
     let ids := if cfg.capacity = 2 then [0, 1, 2] else [id]
     let out := step cfg s cmd
+    let word := Words.wStep (Words.encodeBook cfg s) (Words.encodeCommand cfg cmd)
+    unless word.decode = out do throw "bounded single-step mismatch"
     return (out.book, showEvents out.events ++ observe out.book ids)
 
 def checkFile (path : String) : IO Unit := do

@@ -24,11 +24,13 @@ structure Config where
   capacity : Nat
   deriving DecidableEq, Repr
 
-structure CfgOK (cfg : Config) : Prop where
-  price : cfg.pricePrecision ≤ cfg.priceWidth.digits
-  qty : cfg.qtyPrecision ≤ cfg.qtyWidth.digits
-  positive : 0 < cfg.capacity
-  bound : cfg.capacity < 2^32
+def CfgOK (cfg : Config) : Prop :=
+  cfg.pricePrecision ≤ cfg.priceWidth.digits ∧ cfg.qtyPrecision ≤ cfg.qtyWidth.digits ∧
+  0 < cfg.capacity ∧ cfg.capacity < 2^32
+
+instance (cfg : Config) : Decidable (CfgOK cfg) := by
+  unfold CfgOK
+  infer_instance
 
 structure Price where
   val : Nat
