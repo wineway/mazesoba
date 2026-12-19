@@ -1,9 +1,11 @@
 # Lean verification plan
 
-**Phases 0 through 4 are complete.** The
-[verification report](lean-verification.md) lists the checked statements,
-source revisions, reproduction commands and remaining assumptions. Phases 5
-and 6 are open. The baseline at
+**Phases 0 through 6 are complete for the Lean models.** The
+[matching rules report](lean-verification.md) covers phases 0 through 4.
+The [storage and execution report](lean-storage-verification.md) covers
+phases 5 and 6, including the boundary between the proofs and C++ tests.
+Both reports record revisions, reproduction commands and assumptions.
+The baseline at
 [69bde36](https://github.com/wineway/mazesoba/tree/69bde3675eb86104fa96da4f115ebbb77f8dd5de)
 provided the [mathematical semantics](semantics.md),
 [executable C++ reference](../tests/reference.hpp) and C++ tests.
@@ -316,9 +318,11 @@ tables and CPU targets is needed.
   the exact source revision, toolchain and remaining assumptions for each
   completed phase.
 
-## Next milestone
+## Checked endpoints
 
-Start [phase 5](#phase-5-refine-the-default-implementation)
-from the checked `step_iff_legal` and `checkpoint_history` contracts. Keep
-the representation assumptions explicit until the pool, ID and price indexes
-have each discharged them.
+[Phase 5](#phase-5-refine-the-default-implementation) proves `default_book`
+for the standard hybrid B+ tree with linear IDs.
+[Phase 6](#phase-6-substitute-alternative-policies) uses the same simulation
+for all supported policy models. See [the two final statements](../lean/Mazesoba/Storage/History.lean)
+and the [audit](../lean/Audit.lean). Run the [verification job](lean-verification.md#reproduce)
+after changing either the algorithms or the rules.

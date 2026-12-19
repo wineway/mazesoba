@@ -67,9 +67,10 @@ rounds except the 64-bit price table, which pools two sets of seven.
    Test every occupancy, stale suffixes, exact hits, misses, the sign-bit
    boundary, splits, merges and root contraction.
 
-For the [Lean refinement](semantics.md#proof-goals-for-lean), establish
-that the result lies in `[0, used]`, all live keys before it are smaller,
-and all live keys from it onward are greater than or equal to the query.
+The [Lean node model](lean-storage-verification.md) proves the
+[rank contract](semantics.md#sparse-node-refinement). The result lies in
+`[0, used]`, all live keys before it are smaller, and all live keys from it
+onward are greater than or equal to the query.
 
 The AVX-512 prototype used the existing layout and linear ID index. Each
 round alternated cancels and posts for 262,144 timed commands at 100,000

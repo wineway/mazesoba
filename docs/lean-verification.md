@@ -13,10 +13,12 @@ event stream agree with uninterrupted execution on fixed-width words.
 The hypotheses permit invalid sides, zeros, duplicates, unknown cancels,
 full books and ID reuse. They do not require the commands to succeed.
 
-The proofs concern two executable Lean models. Differential tests compare
-the C++ engine and its independent map-and-deque reference with those models.
-A proof about compiled C++ would also need a checked connection to the
-implementation, memory model and compiler.
+The first milestone uses executable natural-number and fixed-width models.
+[Phases 5 and 6](lean-storage-verification.md) add a storage model and prove
+that its streaming executions agree with the same rules. Differential tests
+compare the C++ engine and its independent map-and-deque reference with
+the models. A proof about compiled C++ would also need a checked connection
+to the implementation, memory model and compiler.
 
 ## Reproduce
 
@@ -36,10 +38,12 @@ ctest --preset release
 ```
 
 The [verification job](../lean/verify.py) checks the version, rebuilds the
-Lean library and oracle, audits assumptions, configures the Release preset
-and builds the three C++ exporters. It processes one temporary trace at a
-time under `build/`. Allow about 450 MiB for the largest trace, in addition
-to the build products. The last two commands run the regular C++ suite.
+Lean library and test executables, audits assumptions, checks policy restarts,
+configures the Release preset and builds four C++ exporters. Allow about
+1 GiB under `build/` for temporary traces, in addition to the build products.
+The job checks that checkpoints match preceding observations before splitting
+the largest trace into independent cases at book resets. It runs up to eight
+oracle processes in parallel. The last two commands run the regular C++ suite.
 
 For the proofs alone use `python3 lean/verify.py --proofs-only --clean`.
 For an existing CMake build with tests and Python available, the optional
@@ -51,8 +55,8 @@ cmake --build --preset native --target verify_lean
 ```
 
 The [audit](../lean/Audit.lean) checks that the root imports every library
-module, requires 41 named theorems and type-checks the central statements.
-It prints the assumptions of six representative theorems and checks
+module, requires 269 named theorems and type-checks 34 central statements.
+It prints the assumptions of 30 representative theorems and checks
 transitive dependencies throughout the library. The only permitted axioms
 are `propext`, `Classical.choice` and `Quot.sound`. A missing theorem, an
 extra axiom, a placeholder proof or a proof relying on native evaluation
@@ -97,11 +101,13 @@ with a different price or quantity width remains incompatible.
 Each C++ policy checks the same reference results, trades and canonical
 orders. The exporters write one shared observation per width pair for the
 finite and random cases. The [Lean oracle](../lean/Main.lean) reads actual
-C++ inputs, checks field ranges before conversion, then compares both Lean
-transitions and the C++ observation. It checks exact order and values,
-including the full book, best prices and queried IDs. A ready span checks
-all callbacks and the book at the span boundary. Snapshot errors are
+C++ inputs, checks field ranges before conversion, then compares the logical,
+bounded and storage executions with the C++ observation. It checks exact order
+and values, including the full book, best prices and queried IDs. A ready span
+checks all callbacks and the book at the span boundary. Snapshot errors are
 compared directly against the engine because the reference has no restore API.
+The [structure tests](lean-storage-verification.md#differential-evidence)
+run separately from the observations counted below.
 
 | Driver | Coverage in one run | Observations |
 |---|---|---:|
@@ -153,6 +159,10 @@ as small deterministic cases in the corresponding C++ test.
 
 ## Revisions and assumptions
 
+The following results describe the first milestone. See the
+[storage report](lean-storage-verification.md#revisions-and-checks) for
+the combined job and current revisions.
+
 The [baseline](https://github.com/wineway/mazesoba/tree/1e48ebc9c079dadf1173dd07348b9aa7e7e5c146)
 contains the matching engine used for this milestone. The implementation
 leaves `include/` unchanged. The verification environment was Linux x86-64
@@ -178,7 +188,6 @@ checkpoint storage with its log position and publication of trades.
 Snapshots preserve the supplied FIFO order. A valid permutation within an
 equal-price queue cannot be detected from that snapshot alone. The models
 assume a single owner and synchronous callbacks. Prefetch hints are silent
-and each command reads the current state. [Phases 5 and 6](lean-proof-plan.md#phase-5-refine-the-default-implementation)
-still need to model pools, index consistency, hash preparation, scheduling
-and SIMD operations. Memory safety, allocation behavior and latency remain
-separate implementation checks.
+and each command reads the current state. The [storage model](lean-storage-verification.md)
+proves these scheduling properties for prepared hash blocks. Memory safety,
+allocation behavior and latency remain separate implementation checks.

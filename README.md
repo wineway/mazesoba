@@ -30,10 +30,11 @@ If a sandbox prevents LeakSanitizer from attaching to threads, run
 `ASAN_OPTIONS=detect_leaks=0 ctest --preset asan` for address and undefined behavior checks.
 Run the Release test executables under Valgrind to check for leaks separately.
 
-The optional [Lean verification job](docs/lean-verification.md) checks the matching rules
-and replays C++ test cases against both Lean models. With Lean 4.19.0 and Python 3
-available, run `python3 lean/verify.py --clean` from the repository root. The library
-and the regular C++ tests build independently of Lean.
+The optional [Lean verification job](docs/lean-verification.md#reproduce) checks
+the matching rules and [storage algorithms](docs/lean-storage-verification.md),
+including recovery across index policies. It compares C++ traces with the Lean
+models. With Lean 4.19.0 and Python 3 available, run `python3 lean/verify.py --clean`
+from the repository root. The library and regular C++ tests build independently of Lean.
 
 ## Place and cancel orders
 
@@ -297,7 +298,8 @@ The caller chooses span boundaries for scheduling and committed log progress.
 - [Index policies, prefetch distances and trace replay](docs/index-performance.md)
 - [State transitions and proof goals for Lean](docs/semantics.md)
 - [Checked Lean theorems, C++ comparisons and reproduction instructions](docs/lean-verification.md)
-- [Lean verification plan and remaining storage and SIMD obligations](docs/lean-proof-plan.md)
+- [Storage, streaming, SIMD and cross-policy restart proofs](docs/lean-storage-verification.md)
+- [Lean verification plan and acceptance criteria](docs/lean-proof-plan.md)
 - [Independent reference model](tests/reference.hpp), [randomized differential and replay tests](tests/differential.cpp), and [finite-state enumeration](tests/exhaustive.cpp)
 - [Benchmark methodology, results, and configuration guidance](docs/performance.md)
 - [ID maps, price indexes, bitmaps and pools compared with Boost, Abseil and Folly](docs/containers.md)

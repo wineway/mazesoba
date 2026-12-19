@@ -271,8 +271,9 @@ Above that threshold the three-byte bucket hint is ignored.
 Native AddressSanitizer and UndefinedBehaviorSanitizer passed all eight core
 tests with leak detection disabled in the sandbox. Valgrind Memcheck reported
 no errors or leaks for node search, ready replay, order book, indices, allocation
-and exhaustive tests. The [refinement obligations](semantics.md#sparse-node-refinement)
-remain open for a future Lean proof.
+and exhaustive tests. The [Lean verification report](lean-storage-verification.md)
+covers the [sparse node contracts](semantics.md#sparse-node-refinement) under
+explicit lane semantics. Native instruction behavior remains an empirical check.
 
 ## How to read the comparisons
 

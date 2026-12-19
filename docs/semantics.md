@@ -270,10 +270,11 @@ height.
 
 For the same abstract state, a B+ tree leaf scan and an in-order B-tree traversal must
 yield the same price sequence. The hybrid index combines the sparse ranges and the
-occupied bitmap positions in price order. Proving that each representation implements
-`step` would establish equivalence across index configurations for snapshots and command
-suffixes. Capacity rejection depends only on the logical state, so the snapshot can omit
-the physical allocation order.
+occupied bitmap positions in price order. The Lean theorem
+[`cross_policy_restart`](../lean/Mazesoba/Storage/History.lean) relates the index
+models through the same `step` and logical snapshot. Both runs produce the same
+suffix events and final observations. Capacity rejection depends only on the logical
+state, so the snapshot can omit the physical allocation order.
 
 ## Snapshots and recovery
 
@@ -293,6 +294,6 @@ yields identical states and outputs at each step. Use a discard sink during repl
 avoid publishing trades twice.
 
 The [first Lean milestone](lean-verification.md) proves the matching, recovery and
-bounded-integer rules for the executable models. The [remaining phases](lean-proof-plan.md#phase-5-refine-the-default-implementation)
-cover the representation relation, index algorithms and SIMD operations. The shipped
-C++ implementation is checked against the models by differential tests.
+bounded-integer rules for the executable models. The [storage proofs](lean-storage-verification.md)
+connect those rules to the modeled pools, index algorithms, streaming loop and
+SIMD operations. Differential tests check the shipped C++ against these models.

@@ -1,0 +1,301 @@
+# Lean verification of storage and execution
+
+[Phases 5 and 6](lean-proof-plan.md#phase-5-refine-the-default-implementation)
+connect the matching rules to a third executable model. The model keeps
+slots, FIFO links, cached best levels, price indexes, ID tables and pool
+state across commands. All the policies share one proof of the streaming
+loop and one proof of recovery. The [first report](lean-verification.md)
+describes the independent allocation rule, the natural-number model and
+the bounded-integer model.
+
+## What the final theorem says
+
+[`cross_policy_restart`](../lean/Mazesoba/Storage/History.lean) starts
+from any represented book. Choose a prefix, a checkpoint at its end and any
+list of subsequent ready spans. Either part can be empty. The source and
+destination may choose different dense windows, trees, ID indexes, maker
+lookups, search algorithms, hash modes and prefetch schedules.
+
+1. The source executes the prefix and captures a logical snapshot. The
+   empty destination loads it successfully and represents the same book.
+2. Continuing the source in a single span and resuming the destination in
+   the supplied spans produce the same trades and results in order. Both
+   final storage states represent the same well-formed book.
+3. The prefix and suffix together give the unique legal history, with
+   exactly one result per command. They also agree with the fixed-width
+   `wRun` over the original input.
+4. [`observe_rep`](../lean/Mazesoba/Storage/Observe.lean) identifies size,
+   capacity, emptiness, both best prices, lookup of every ID, ordered
+   visits, header fields and the complete snapshot. `every_prefix` lets
+   a caller stop and make these observations at any command boundary.
+
+[`default_book`](../lean/Mazesoba/Storage/History.lean) is a starting point
+for `order_book<2, 3>` with 64-bit fields, a hybrid B+ tree, linear IDs
+and scalar search and hashing. It derives its initial representation from
+the capacity and dense range, then handles any finite command sequence.
+
+### Preconditions
+
+- [`Policy.OK`](../lean/Mazesoba/Storage/Common.lean) requires a capacity
+  from 1 to `2^32 - 1` and independent 64- or 128-bit price and quantity
+  fields, with at most 19 or 38 fractional digits respectively. The dense
+  start must fit the price field, the width must fit 32 bits and a nonempty
+  interval must have a representable last price. Tree-only policies have
+  zero start and width.
+- Both policies use the same logical configuration, including capacity,
+  precisions and field widths. A different field width still fails the
+  snapshot compatibility check. The width agreement theorem applies to
+  separate executions over common inputs.
+- [`Rep cfg b s`](../lean/Mazesoba/Storage/Rep.lean) includes source policy
+  validity, logical well-formedness and the storage invariants below.
+  `init_rep` supplies it for an empty book with any valid policy.
+- Commands fit their fields. They can contain invalid side bytes, zero
+  prices or quantities, duplicate IDs and unknown cancels. Capacity
+  rejections and ID reuse are included. Prices and quantities are scaled
+  integers throughout.
+
+## Proof outline
+
+### Streaming execution and recovery
+
+The [streaming loop](../lean/Mazesoba/Storage/Loop.lean) records a trade
+before the corresponding maker mutation. Its return type keeps the emitted
+prefix even on an internal fault. This makes loss of a maker after emission
+observable. `loop_ok` takes a contract for reading, reducing and removing
+the head. `concrete_ok` discharges it with the [maker operations](../lean/Mazesoba/Storage/Maker.lean).
+Each recursive fill removes one opposing order. A partial fill reduces the
+head and stops. The starting number of opposing orders bounds the loop.
+
+[`finish_ok`](../lean/Mazesoba/Storage/Finish.lean) connects slot availability
+to the logical capacity test. A filled order with a positive residual must
+have removed at least one maker. Linear deletion may invalidate a saved
+vacancy, so the residual probes again after trading. Grouped deletion
+preserves the original vacancy. [`exec_refines_step`](../lean/Mazesoba/Storage/Execute.lean)
+then proves that execution returns a result without fault, emits exactly
+the specified trades and preserves `Rep`. Its only premises are `Rep` and
+`Fits`. In particular, **`no_late_rejection` proves that any command which
+emits a trade finishes with `accepted`**.
+
+[`restore_refines`](../lean/Mazesoba/Storage/Restore.lean) covers arbitrary
+snapshots and represented targets. It preserves the validator's error
+precedence for nonempty targets, metadata, counts and the first offending
+entry. The [entry checks](../lean/Mazesoba/Storage/Sequence.lean) use the
+previous entry and current best bid. Induction over the accepted prefix
+shows that loading reconstructs every queue in the supplied order. A late
+failure clears the partially loaded book. `restore_unchanged` proves
+logical identity on failure, allowing different free lists. `migrate`
+combines capture, target initialization and successful restore.
+
+### Storage invariants
+
+| Component | What the representation and operation proofs establish |
+|---|---|
+| [Pools](../lean/Mazesoba/Storage/Pool.lean) and [FIFO](../lean/Mazesoba/Storage/Fifo.lean) | The live, free and unused slots partition each pool. Live slots exclude the sentinel. Stored head, tail, predecessor and successor links describe a unique acyclic queue. Appending and arbitrary unlink preserve both directions. [Queue walks](../lean/Mazesoba/Storage/Queues.lean) read the links for capture. |
+| [Level creation](../lean/Mazesoba/Storage/Create.lean), [rest](../lean/Mazesoba/Storage/Rest.lean) and [removal](../lean/Mazesoba/Storage/Remove.lean) | Each price has one nonempty queue and each order has one live slot. The existing-best shortcut preserves the cache. A non-best hit may change tree shape. Reusing a level starts a new queue. Removal releases an empty level and selects the next best when needed. |
+| [ID probing](../lean/Mazesoba/Storage/Probe.lean) and [linear erase](../lean/Mazesoba/Storage/Linear.lean) | Full IDs distinguish colliding keys. Modular distance and a bounded probe handle wraparound and prove termination. Backward shifts preserve reachability. A table with more than `2^32` positions uses the full hash to recover the home position. |
+| [Grouped counters](../lean/Mazesoba/Storage/Counters.lean) and [maker hints](../lean/Mazesoba/Storage/Fields.lean) | The count at a group equals the number of live probe paths crossing it. Increment and decrement maintain this equality without overflow or underflow. A hole can precede a duplicate. [Stored-field lookup](../lean/Mazesoba/Storage/IdState.lean) agrees with full lookup for live makers under `by_id`, `by_slot`, `home_lane` and `bucket`. Three-byte bucket hints fall back above `2^20` groups. |
+| [Dense interval](../lean/Mazesoba/Storage/Ranges.lean) and [price edits](../lean/Mazesoba/Storage/PriceEdit.lean) | Lower-bound and width checks justify subtraction and narrowing. The strict spread excludes simultaneous ownership of a shared dense cell. `Index.pop_best` gives the same result as erasing the extremum and reading the best across the lower, dense and upper ranges, including zero width. |
+| [Bitmap words](../lean/Mazesoba/Storage/BitmapWords.lean) and [reads](../lean/Mazesoba/Storage/BitmapRead.lean) | Each summary bit describes a nonempty child. Updates propagate until the word's emptiness stops changing. Descent, path ascent after removal and both walks use stored words. The [layout proof](../lean/Mazesoba/Storage/BitmapLayout.lean) bounds offsets and indices for at most six layers. |
+
+### Sparse trees and node operations
+
+The [tree model](../lean/Mazesoba/Storage/Sparse.lean) combines an ordered
+[shape](../lean/Mazesoba/Storage/Shape.lean) with a single in-order sequence
+of key and level-slot pairs. The shape specifies which interval belongs to
+each subtree. For a B+ tree, internal guides are child maxima. A B-tree
+counts one extra position in a subtree span so adjacent children can share
+a real separator in the parent. [`locate_rank`](../lean/Mazesoba/Storage/Descent.lean)
+relates searches through these guides to the rank in the entire sequence.
+
+- [Growth](../lean/Mazesoba/Storage/Grow.lean) splits full nodes on descent,
+  including on hits. [Deletion](../lean/Mazesoba/Storage/Shrink.lean) repairs
+  underflow by borrowing or merging and can contract the root.
+  [Payload identities](../lean/Mazesoba/Storage/Rebalance.lean) cover median
+  promotion, predecessor replacement and rotations through a separator.
+- [Leaf growth](../lean/Mazesoba/Storage/LeafGrowth.lean) and [repair](../lean/Mazesoba/Storage/LeafRepair.lean)
+  identify the one adjacent pair affected by a split or merge. Internal
+  rebalancing leaves the sequence of descendant leaves intact.
+  [Link updates](../lean/Mazesoba/Storage/LeafLinks.lean) splice in the
+  new right neighbor or unlink the old one. [Leaf state](../lean/Mazesoba/Storage/LeafState.lean)
+  carries these links and both endpoints across commands.
+- [Leaf reads](../lean/Mazesoba/Storage/LeafRead.lean) follow stored B+
+  links in both directions. [B-tree traversal](../lean/Mazesoba/Storage/Traversal.lean)
+  interleaves internal entries with children. Both trees use the stored
+  first and last leaf for extremum queries. After a best-price removal,
+  a valid empty range triggers fallback. A broken endpoint is a fault.
+- The [arena bound](../lean/Mazesoba/Storage/Arena.lean) is
+  `floor(N / (m - 1)) + 3R + 2` for B+ and `floor(N / m) + R + 2` for
+  B-tree. Here `N` is order capacity, `m` is the minimum non-root occupancy,
+  and `R` is four for hybrid and two for tree-only. Node count increases
+  monotonically during a descent. [`get_level_allocates`](../lean/Mazesoba/Storage/Allocation.lean)
+  bounds every intermediate acquisition, including a root split before a
+  fresh level exists. The [node pool](../lean/Mazesoba/Storage/NodePool.lean)
+  carries live and free slots across commands.
+- [`Rep.node_layout`](../lean/Mazesoba/Storage/Placement.lean) partitions
+  any permutation of the live node slots among all trees. Each leaf
+  name has a distinct live address within that tree's share. Every
+  non-null link from a live leaf or endpoint resolves to one of these
+  addresses, and every assigned address is below the sentinel.
+
+### SIMD and ready spans
+
+[`Node.lower_rank`](../lean/Mazesoba/Storage/Search.lean) counts the live
+keys strictly below the query. The [x86 proof](../lean/Mazesoba/Storage/X86.lean)
+covers the AVX-512 stop bit, arbitrary stale suffix lanes, AVX2 signed
+bias and lane order. The NEON proof handles accumulated comparisons and
+the scalar tail. Lexicographic high and low words implement unsigned
+128-bit comparisons. [Masked moves](../lean/Mazesoba/Storage/Shift.lean)
+preserve the source outside the destination interval and keep key, slot
+and split columns paired through [insertion and erasure](../lean/Mazesoba/Storage/Edit.lean).
+
+The [tag masks](../lean/Mazesoba/Storage/Tags.lean) expose only the twelve
+payload bytes of a group. The four counter bytes cannot produce a hit.
+[Bit scans](../lean/Mazesoba/Storage/BitScan.lean) enumerate matching
+lanes by reading and clearing the least set bit. Candidate checks still
+compare the relevant ID or maker slot.
+
+[Hash preparation](../lean/Mazesoba/Storage/Hash.lean) uses 64-bit modular
+shifts, XOR and addition. Each prepared lane equals scalar `mix_id`.
+[Scheduling](../lean/Mazesoba/Storage/Schedule.lean) keeps current and next
+blocks of eight, including partial tails. An unprepared read would produce
+a fault. Prepared work contains only hints and ordered commands with their
+correct hashes. Each command probes the current book. Both block and
+staggered prefetch preserve behavior under scalar and SIMD hashing.
+[`Storage.ready_partition`](../lean/Mazesoba/Storage/Ready.lean) gives
+equality of the entire execution report, including the final storage state,
+with direct execution on the flattened spans.
+
+## Model boundary
+
+These theorems apply to Lean definitions. Several choices keep them
+independent of physical addresses.
+
+- The price index uses ordered occupied cells, implicit vacant cells and
+  a sparse map of bitmap words. ID cells record addresses and live
+  bindings. Tags and home positions are projections of the keys. Overflow
+  counters and maker hints are stored and updated separately.
+- A tree's shape and ordered payload determine its guides and subtree
+  contents. The model identifies a leaf split or merge by the first
+  changed occupancy when the number of leaves changes. It retains local
+  leaf names and links. A B-tree uses this same leaf order to track its
+  endpoint caches. Physical node slots may change under a consistent
+  renaming. Release chooses a prefix of live slots under that renaming.
+- A single leaf executes the column edits directly when it has room.
+  Deeper trees use the proved sequence effects of local operations. Their
+  shape changes and searches execute on the tree. C++ pointer writes,
+  stale bytes and the order of physical copies are outside the model.
+- SIMD proofs specify lane semantics. Tests exercise actual instructions,
+  compiler lowering, C++ object lifetimes, allocation and memory access.
+  No theorem connects the Lean definitions to compiled C++ or guarantees
+  a particular latency.
+- Construction must succeed. One owner applies totally ordered commands
+  with synchronous callbacks. The application owns input scaling, durable
+  log positions, checkpoint atomicity, deduplication and publishing trades.
+  A checkpoint preserves the supplied order of tied entries. It cannot
+  establish their arrival order from other information.
+
+## Differential evidence
+
+The [main oracle](../lean/Main.lean) runs the storage implementation
+alongside the logical and bounded models on the [252,088 observations](lean-verification.md#differential-evidence).
+The test protocol carries only logical metadata. The oracle chooses a
+deterministic layout for a case, keeps its storage across commands and
+changes the window and ID policy at random-log checkpoints. It checks the
+linked snapshot walk, pool counts, cached best prices, both ends of each
+index and requested IDs. Each ready span runs all 16 combinations of two
+hash modes, four lane targets and two hint schedules.
+
+[Policy checks](../lean/PolicyCheck.lean) run another 320 restarts entirely
+in Lean. Four field width pairs, two trees, two window policies, five ID
+choices and four search targets vary independently. Sixteen colliding
+makers fill the source. The suffix tests a duplicate beyond a hole,
+wraparound, slot reuse, a sweep with a residual and empty spans. Separate
+checks cover maximum capacity, the 33rd home bit, bucket hint fallback
+and a dense window ending at `2^128 - 1`. Fault controls include a missing
+maker after emission, cyclic FIFO and leaf links, lost leaf endpoints,
+stale hints, invalid slot releases, counter overflow and missing hash lanes.
+
+The [structure exporter](../tests/lean_storage.cpp) and
+[structure oracle](../lean/StorageCheck.lean) compare **14,929 observations
+in 15 cases**, or 14,944 records including headers.
+
+| Cases | Observations | Checks |
+|---|---:|---|
+| Four trees, B+ and B-tree with 64- and 128-bit keys | 14,448 | 14,336 operations with both extrema and live node counts, plus 112 two-way visits. Each tree reaches multiple levels, splits on a hit and contracts to empty. |
+| Linear and grouped IDs | 386 | Hashes, live and vacant positions, colliding lookups, erasure, reuse and stored maker hints. |
+| Nine bitmap widths from 0 to 16,777,217 | 95 | C++ extrema after each action. Lean also checks the changed word path and both walks against the occupied indices. |
+
+After every tree record the oracle follows both directions of the leaf
+chain. It also assigns each leaf to the arena twice, using the current and
+reversed slot order, and resolves each name against the live pool.
+
+The [job](../lean/verify.py) checks coverage and deliberately corrupts
+a node count, an endpoint, a vacant position, a maker hint and a bitmap
+extremum. Each discrepancy must fail at the modified record. On a genuine
+structure mismatch it saves `build/lean-structures.txt`. To regenerate and
+replay just this part after the [full build](lean-verification.md#reproduce),
+run the following from the repository root.
+
+```sh
+build/release/tests/mazesoba_lean_storage --lean-trace build/structures.txt
+lean/.lake/build/bin/storageCheck build/structures.txt
+```
+
+## Revisions and checks
+
+The [engine baseline](https://github.com/wineway/mazesoba/tree/95bcd231962ff625d84044bff2e79e45e47421d1)
+and these verification changes have identical `include/` trees. Both phases
+use the same parameterized implementation.
+
+| Source revision | Contents |
+|---|---|
+| [Streaming](https://github.com/wineway/mazesoba/commit/d82bf83ee7c4fa5ad2859a91e3345608e5a07dae) and [restore](https://github.com/wineway/mazesoba/commit/92b347c93df875bba6c84cccd264a0baed74a222) | Concrete loop contract, single-command simulation and loading. |
+| [History](https://github.com/wineway/mazesoba/commit/4ef6e1b616bc93813216941be2a187df3c261dc8) | Default book, ready spans and cross-policy restart. |
+| [Differential drivers](https://github.com/wineway/mazesoba/commit/fd6660154b6bd20e12b5bad1e83610628c9dac9a) | Public and structure observations and the policy matrix. |
+| [Storage fields](https://github.com/wineway/mazesoba/commit/5d5a16c44bfb28848df8e338634cde8c3db213ee) | Maintained ID fields, FIFO links, node pool and bitmap words. |
+| [Leaf state and addresses](https://github.com/wineway/mazesoba/commit/7c3c0f49fe800ff38ffaa7b3fab1a2833111e6e3) | Leaf chains, cached extrema, shared arena placement and fault controls. |
+| [Combined phases 5 and 6](https://github.com/wineway/mazesoba/commit/5ea1c74036cb262cec071697e937b4686e06a00f) | Final proof and test sources with explicit C++ exporter dependencies. |
+
+The verification host ran Linux x86-64 on an Intel Core i7-11700T with
+AVX2 and AVX-512F. The toolchain was Lean 4.19.0 (`6caaee842e94`), Lake
+5.0.0, Python 3.14.4, CMake 4.2.3, Ninja 1.13.2 and GCC 15.2.0.
+
+- Both [clean jobs](lean-verification.md#reproduce) passed, one with
+  Release flags and one with `-march=native`. The [audit](../lean/Audit.lean)
+  checked 269 required theorems and the transitive dependencies of 2,660
+  theorem declarations, including generated declarations. Only `propext`,
+  `Classical.choice` and `Quot.sound` are allowed. Both presets passed
+  all ten regular C++ tests and all the comparisons above.
+- Separate runs on temporary copies of the audit rejected an added axiom,
+  an indirect dependency on a foreign axiom, a placeholder proof and
+  a theorem proved by native evaluation.
+- The structure exporter produced byte-identical traces with Clang 21.1.8
+  native, GCC targeting x86-64-v3, GCC AddressSanitizer and
+  UndefinedBehaviorSanitizer with leak detection disabled, and Release
+  under Valgrind Memcheck. Each trace matched the Lean structure oracle.
+  Memcheck reported zero errors and zero bytes in use at exit.
+- The separate [C++ SIMD replay](../tests/simd_replay.cpp) passed 34
+  paired runs, 20,975,552 commands and 6,291,456 trades per preset. This
+  includes million-order workloads and five generated traces. The totals
+  exclude optional external traces.
+
+To repeat the large replay with the native preset, run the following
+from the repository root. Use `release` in the build commands and binary
+path to repeat it with Release flags.
+
+```sh
+cmake --preset native
+cmake --build --preset native --target mazesoba_simd_replay
+PYTHONPATH=benchmarks python3 - <<'PY'
+from pathlib import Path
+from simd_matrix import lifetimes, wide_prices
+
+d = Path("build/lean-streams")
+d.mkdir(parents=True, exist_ok=True)
+lifetimes(d / "fifo.csv", True)
+lifetimes(d / "levels.csv", False)
+for name, n in [("random", 0), ("ties-2048", 2048), ("ties-8192", 8192)]:
+    wide_prices(d / (name + ".csv"), n)
+PY
+build/native/tests/mazesoba_simd_replay build/lean-streams
+```
