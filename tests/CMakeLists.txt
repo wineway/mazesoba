@@ -19,5 +19,7 @@ if(MAZESOBA_BUILD_BENCHMARKS)
     if(Python3_Interpreter_FOUND)
         add_test(NAME benchmark_replay COMMAND Python3::Interpreter
             "${CMAKE_CURRENT_SOURCE_DIR}/benchmark_replay.py" $<TARGET_FILE:mazesoba_bench>)
+        add_test(NAME tail_study COMMAND Python3::Interpreter
+            "${CMAKE_CURRENT_SOURCE_DIR}/tail_report.py")
     endif()
 endif()
