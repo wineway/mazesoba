@@ -3,7 +3,12 @@
 #include "check.hpp"
 #include <mazesoba/types.hpp>
 
+#include <algorithm>
 #include <fstream>
+#include <iostream>
+#include <optional>
+#include <string_view>
+#include <variant>
 
 namespace test {
 
@@ -12,14 +17,14 @@ namespace test {
 class lean_trace {
 public:
     lean_trace(int argc, char** argv) {
-        CHECK(argc == 1 || argc == 2);
-        if (argc == 2) {
-            stream_.open(argv[1]);
+        if (argc != 1) {
+            CHECK(argc == 3 && std::string_view(argv[1]) == "--lean-trace");
+            file_.open(argv[2]);
             CHECK(stream_);
         }
     }
 
-    explicit operator bool() const { return stream_.is_open(); }
+    explicit operator bool() const { return file_.is_open(); }
 
     void start(const auto& book) {
         const auto h = book.metadata();
@@ -84,14 +89,63 @@ public:
     }
 
     void close() {
-        if (stream_.is_open()) {
-            stream_.close();
-            CHECK(stream_);
+        if (file_.is_open()) {
+            file_.close();
+            CHECK(file_);
         }
     }
 
+    // On a C++ disagreement retain the last common state and both observations,
+    // even for a policy that does not normally export its duplicate trace.
+    [[noreturn]] static void mismatch(const auto& book, const auto& before, const auto& expected,
+                                      auto write) {
+        lean_trace dump(std::cerr);
+        auto h = book.metadata();
+        h.order_count = static_cast<std::uint32_t>(before.size());
+        dump.stream_ << "\nBEGIN MAZESOBA MISMATCH\n";
+        dump.start(book);
+        dump.restore(h, before, mazesoba::snapshot_error::none, view{before, book.capacity()});
+        write(dump, book, true);
+        write(dump, view{expected, book.capacity()}, false);
+        dump.stream_ << "END MAZESOBA MISMATCH\n" << std::flush;
+        std::abort();
+    }
+
 private:
-    std::ofstream stream_;
+    std::ofstream file_;
+    std::ostream& stream_ = file_;
+
+    explicit lean_trace(std::ostream& out) : stream_(out) {}
+
+    // Reconstruct reference queries directly from its ordered entries.
+    template <class Orders>
+    struct view {
+        using order = typename Orders::value_type;
+        const Orders& rows;
+        std::size_t max_orders;
+
+        auto capacity() const { return max_orders; }
+        auto size() const { return rows.size(); }
+        void visit_orders(auto visit) const { std::ranges::for_each(rows, visit); }
+
+        std::optional<order> find(mazesoba::order_id id) const {
+            const auto it = std::ranges::find(rows, id, &order::id);
+            if (it == rows.end()) {
+                return std::nullopt;
+            }
+            return *it;
+        }
+
+        std::optional<decltype(order::limit)> best(mazesoba::side direction) const {
+            const auto it = std::ranges::find(rows, direction, &order::direction);
+            if (it == rows.end()) {
+                return std::nullopt;
+            }
+            return it->limit;
+        }
+        auto best_bid() const { return best(mazesoba::side::buy); }
+        auto best_ask() const { return best(mazesoba::side::sell); }
+    };
 
     void number(mazesoba::uint128_t x) {
         char digits[40];

@@ -11,7 +11,6 @@
 // permutations of any same-price queue. Compare every outgoing transition
 // with the reference, and check volume identities independently of it.
 namespace {
-test::lean_trace* trace = nullptr;
 using namespace mazesoba;
 template <class Price, class Quantity>
 struct domain {
@@ -29,7 +28,8 @@ struct domain {
     }
 
     template <bool Hybrid, tree_kind Tree, id_index_kind IdIndex, bool Tuned>
-    static void check_step(std::span<const order> state, const command& cmd) {
+    static void check_step(std::span<const order> state, const command& cmd,
+                           test::lean_trace* trace = nullptr) {
         reference::model<book> model(2);
         for (const auto& entry : state) {
             CHECK(model.apply(entry).second.empty());
@@ -40,34 +40,46 @@ struct domain {
         header.order_count = static_cast<std::uint32_t>(state.size());
         CHECK(actual.restore(header, state) == snapshot_error::none);
 
-        if constexpr (Hybrid && Tree == tree_kind::bplus && IdIndex == id_index_kind::linear &&
-                      !Tuned) {
-            if (trace) {
-                trace->start(actual);
-                trace->restore(header, state, snapshot_error::none, actual);
-            }
+        if (trace) {
+            trace->start(actual);
+            trace->restore(header, state, snapshot_error::none, actual);
         }
         const auto [expected, trades] = std::visit([&](auto c) { return model.apply(c); }, cmd);
+        std::array<trade, 2> observed{};
         std::size_t n = 0;
         Quantity filled = 0;
         const auto result = actual.apply(cmd, [&](const trade& fill) noexcept {
-            CHECK(n < trades.size() && trades[n++] == fill);
+            CHECK(n < observed.size());
+            observed[n++] = fill;
             filled += fill.amount.value;
         });
-        CHECK(result == expected && n == trades.size() && filled == result.filled.value);
+        const auto matches = std::span(observed).first(n);
         const auto after = actual.capture();
-        CHECK(after.orders == model.orders());
+        const auto orders = model.orders();
+        bool same = result == expected && std::ranges::equal(matches, trades) &&
+                    after.orders == orders && actual.empty() == orders.empty() &&
+                    actual.size() == orders.size();
         for (unsigned i = 0; i < 3; ++i) {
             const auto pos = std::ranges::find(after.orders, order_id{i}, &order::id);
             const auto found = actual.find({i});
-            CHECK((pos == after.orders.end()) == !found.has_value());
-            CHECK(!found || *found == *pos);
+            same &= (pos == after.orders.end()) ? !found : found == *pos;
         }
-        if constexpr (Hybrid && Tree == tree_kind::bplus && IdIndex == id_index_kind::linear &&
-                      !Tuned) {
-            if (trace) {
-                trace->command(cmd, result, trades, actual);
-            }
+        for (const auto direction : {side::buy, side::sell}) {
+            const auto best = std::ranges::find(after.orders, direction, &order::direction);
+            const auto price = direction == side::buy ? actual.best_bid() : actual.best_ask();
+            same &= (best == after.orders.end()) ? !price : price == best->limit;
+        }
+        if (!same) {
+            test::lean_trace::mismatch(
+                actual, state, orders, [&](auto& dump, const auto& view, bool engine) {
+                    dump.command(cmd, engine ? result : expected,
+                                 engine ? std::span<const trade>(matches) : std::span(trades),
+                                 view);
+                });
+        }
+        CHECK(filled == result.filled.value);
+        if (trace) {
+            trace->command(cmd, result, trades, actual);
         }
         CHECK(!actual.best_bid() || !actual.best_ask() || *actual.best_bid() < *actual.best_ask());
         if (result.code == status::accepted) {
@@ -84,13 +96,14 @@ struct domain {
     }
 
     template <bool Hybrid, tree_kind Tree>
-    static void check_step(std::span<const order> state, const command& cmd) {
-        check_step<Hybrid, Tree, id_index_kind::linear, false>(state, cmd);
+    static void check_step(std::span<const order> state, const command& cmd,
+                           test::lean_trace* trace = nullptr) {
+        check_step<Hybrid, Tree, id_index_kind::linear, false>(state, cmd, trace);
         check_step<Hybrid, Tree, id_index_kind::linear, true>(state, cmd);
         check_step<Hybrid, Tree, id_index_kind::grouped, false>(state, cmd);
         check_step<Hybrid, Tree, id_index_kind::grouped, true>(state, cmd);
     }
-    static void run() {
+    static void run(test::lean_trace* trace) {
         std::vector<order> orders;
         std::vector<command> commands;
         for (unsigned i = 0; i < 3; ++i) {
@@ -107,7 +120,8 @@ struct domain {
         unsigned transitions = 0;
         const auto visit = [&](std::span<const order> state) {
             for (const auto& cmd : commands) {
-                check_step<true, tree_kind::bplus>(state, cmd);
+                // All policies check the same edge. Export it once per width pair.
+                check_step<true, tree_kind::bplus>(state, cmd, trace);
                 check_step<false, tree_kind::bplus>(state, cmd);
                 check_step<true, tree_kind::btree>(state, cmd);
                 check_step<false, tree_kind::btree>(state, cmd);
@@ -135,13 +149,11 @@ struct domain {
 
 int main(int argc, char** argv) {
     test::lean_trace output(argc, argv);
-    if (output) {
-        trace = &output;
-    }
+    auto* trace = output ? &output : nullptr;
     using u64 = std::uint64_t;
-    domain<u64, u64>::run();
-    domain<u64, uint128_t>::run();
-    domain<uint128_t, u64>::run();
-    domain<uint128_t, uint128_t>::run();
+    domain<u64, u64>::run(trace);
+    domain<u64, uint128_t>::run(trace);
+    domain<uint128_t, u64>::run(trace);
+    domain<uint128_t, uint128_t>::run(trace);
     output.close();
 }

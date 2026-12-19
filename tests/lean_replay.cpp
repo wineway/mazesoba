@@ -27,20 +27,28 @@ template <hash_mode Mode, prefetch_schedule Schedule>
 void batch(test::lean_trace& trace, fast& book, reference::model<fast>& model,
            std::span<const fast::command> commands) {
     using event = std::variant<fast::trade, fast::apply_result>;
+    const auto before = model.orders();
     std::vector<event> expected;
     for (const auto& cmd : commands) {
         const auto [result, trades] = std::visit([&](auto c) { return model.apply(c); }, cmd);
         expected.insert(expected.end(), trades.begin(), trades.end());
         expected.emplace_back(result);
     }
-    std::size_t i = 0;
+    std::vector<event> observed;
+    observed.reserve(commands.size() * (book.capacity() + 1));
     auto sink = [&](const auto& item) noexcept {
-        CHECK(i < expected.size() && expected[i++] == event{item});
+        CHECK(observed.size() < observed.capacity());
+        observed.emplace_back(item);
     };
     book.apply_ready<Mode, Schedule>(commands, sink, sink);
-    CHECK(i == expected.size());
-    CHECK(book.capture().orders == model.orders());
-    trace.ready(commands, expected, book);
+    const auto orders = model.orders();
+    if (observed != expected || book.capture().orders != orders) {
+        test::lean_trace::mismatch(book, before, orders,
+                                   [&](auto& dump, const auto& view, bool engine) {
+                                       dump.ready(commands, engine ? observed : expected, view);
+                                   });
+    }
+    trace.ready(commands, observed, book);
 }
 
 void restart_example(test::lean_trace& trace) {
@@ -48,11 +56,14 @@ void restart_example(test::lean_trace& trace) {
                                             order{{1}, buy, {3}, {3}}, cancel_order{{1}},
                                             cancel_order{{1}}};
     basic source({2, {2}, 1});
+    reference::model<basic> prefix(2);
     for (auto id : {2U, 0U}) {
-        CHECK(source.apply(order{{id}, sell, {2}, {id ? 2U : 1U}}).code == status::accepted);
+        const order maker{{id}, sell, {2}, {id ? 2U : 1U}};
+        CHECK(source.apply(maker) == prefix.apply(maker).first);
     }
     for (std::size_t cut = 0; cut <= log.size(); ++cut) {
         const auto saved = source.capture();
+        CHECK(saved.orders == prefix.orders());
         const auto suffix = std::span(log).subspan(cut);
         for (std::size_t split = 0; split <= suffix.size(); ++split) {
             fast target({2});
@@ -69,7 +80,13 @@ void restart_example(test::lean_trace& trace) {
             CHECK(target.empty());
         }
         if (cut < log.size()) {
-            (void)source.apply(log[cut]);
+            const auto [result, trades] =
+                std::visit([&](auto c) { return prefix.apply(c); }, log[cut]);
+            std::size_t i = 0;
+            const auto actual = source.apply(log[cut], [&](const auto& t) noexcept {
+                CHECK(i < trades.size() && trades[i++] == t);
+            });
+            CHECK(actual == result && i == trades.size());
         }
     }
 }
@@ -155,12 +172,22 @@ void extremes(test::lean_trace& trace) {
     reference::model<book> model(1);
     trace.start(actual);
     auto apply = [&](typename book::command cmd) {
+        const auto before = model.orders();
         const auto [want, trades] = std::visit([&](auto c) { return model.apply(c); }, cmd);
-        std::size_t i = 0;
-        auto result = actual.apply(
-            cmd, [&](const auto& t) noexcept { CHECK(i < trades.size() && t == trades[i++]); });
-        CHECK(result == want && i == trades.size() && actual.capture().orders == model.orders());
-        trace.command(cmd, result, trades, actual);
+        std::vector<typename book::trade> observed;
+        observed.reserve(1);
+        const auto result = actual.apply(cmd, [&](const auto& t) noexcept {
+            CHECK(observed.empty());
+            observed.push_back(t);
+        });
+        const auto orders = model.orders();
+        if (result != want || observed != trades || actual.capture().orders != orders) {
+            test::lean_trace::mismatch(
+                actual, before, orders, [&](auto& dump, const auto& view, bool engine) {
+                    dump.command(cmd, engine ? result : want, engine ? observed : trades, view);
+                });
+        }
+        trace.command(cmd, result, observed, actual);
     };
     apply(limit{{id}, sell, {p}, {q}});
     apply(limit{{id}, static_cast<side>(255), {}, {}});

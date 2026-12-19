@@ -15,10 +15,18 @@ mazesoba_test(exhaustive)
 # Requested explicitly by the standalone Lean verification job.
 mazesoba_executable(mazesoba_lean_replay EXCLUDE_FROM_ALL lean_replay.cpp)
 
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_custom_target(verify_lean
+        COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/../lean/verify.py"
+            --clean --bin-dir "$<TARGET_FILE_DIR:mazesoba_exhaustive>"
+        DEPENDS mazesoba_exhaustive mazesoba_differential mazesoba_lean_replay
+        USES_TERMINAL VERBATIM)
+endif()
+
 if(MAZESOBA_BUILD_BENCHMARKS)
     # The large replay check consumes logs from benchmarks/simd_matrix.py.
     mazesoba_executable(mazesoba_simd_replay EXCLUDE_FROM_ALL simd_replay.cpp)
-    find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
         add_test(NAME benchmark_replay COMMAND Python3::Interpreter
             "${CMAKE_CURRENT_SOURCE_DIR}/benchmark_replay.py" $<TARGET_FILE:mazesoba_bench>)

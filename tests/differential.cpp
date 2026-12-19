@@ -11,19 +11,17 @@ using namespace mazesoba;
 using u64 = std::uint64_t;
 using u128 = uint128_t;
 
-static test::lean_trace* trace = nullptr;
-
 template <class Book>
-void compare_book(const Book& book, const std::vector<typename Book::limit_order>& expected,
-                  bool check_all_ids) {
+bool same_book(const Book& book, const std::vector<typename Book::limit_order>& expected,
+               bool check_all_ids) {
     using price = typename Book::price;
     std::optional<price> bid, ask;
-    CHECK(book.size() == expected.size());
+    bool same = book.size() == expected.size() && book.empty() == expected.empty();
     std::size_t offset = 0;
     book.visit_orders([&](const auto& order) {
-        CHECK(offset < expected.size() && order == expected[offset++]);
-        if (check_all_ids) {
-            CHECK(book.find(order.id) == order);
+        if (offset >= expected.size() || order != expected[offset++] ||
+            (check_all_ids && book.find(order.id) != order)) {
+            same = false;
         }
         if (order.direction == side::buy && !bid) {
             bid = order.limit;
@@ -31,13 +29,12 @@ void compare_book(const Book& book, const std::vector<typename Book::limit_order
             ask = order.limit;
         }
     });
-    CHECK(offset == expected.size());
-    CHECK(bid == book.best_bid() && ask == book.best_ask());
-    CHECK(!bid || !ask || *bid < *ask);
+    return same && offset == expected.size() && bid == book.best_bid() && ask == book.best_ask() &&
+           (!bid || !ask || *bid < *ask);
 }
 
 template <class P, class Q, id_index_kind IdIndex, bool Tuned>
-void run(u64 seed, unsigned capacity, unsigned steps, bool wide) {
+void run(u64 seed, unsigned capacity, unsigned steps, bool wide, test::lean_trace* trace) {
     using Book = test::book<Tuned, P, Q, true, tree_kind::bplus, IdIndex>;
     using order = typename Book::limit_order;
     using command = typename Book::command;
@@ -54,28 +51,24 @@ void run(u64 seed, unsigned capacity, unsigned steps, bool wide) {
     test::book<!Tuned, P, Q, true, tree_kind::bplus, other> replay({capacity, {center}, 1});
     reference::model<Book> model(capacity);
     const auto checkpoint = steps / 4 + rng() % (steps / 2);
+    std::vector<order> previous;
     std::vector<trade> actual;
     actual.reserve(capacity);
     std::fprintf(stderr, "seed=%llu capacity=%u steps=%u wide=%d tuned=%d checkpoint=%llu\n",
                  static_cast<unsigned long long>(seed), capacity, steps, wide, Tuned,
                  static_cast<unsigned long long>(checkpoint));
 
-    constexpr bool export_log = !Tuned && IdIndex == id_index_kind::linear;
-    if constexpr (export_log) {
-        if (trace) {
-            trace->start(hybrid);
-        }
+    if (trace) {
+        trace->start(hybrid);
     }
     for (unsigned step = 0; step < steps; ++step) {
         if (step == checkpoint) {
             CHECK(replay.restore(pure_btree.capture()) == snapshot_error::none);
             CHECK(replay.capture() == tree.capture());
-            if constexpr (export_log) {
-                if (trace) {
-                    trace->start(replay);
-                    trace->restore(replay.metadata(), replay.capture().orders, snapshot_error::none,
-                                   replay);
-                }
+            if (trace) {
+                const auto saved = pure_btree.capture();
+                trace->start(replay);
+                trace->restore(saved.header, saved.orders, snapshot_error::none, replay);
             }
         }
         // Alternate passive accumulation, random crosses and cancellation
@@ -130,44 +123,46 @@ void run(u64 seed, unsigned capacity, unsigned steps, bool wide) {
                 CHECK(actual.size() < capacity && fill.amount.value > 0);
                 actual.push_back(fill);
             });
-            if (result != expected || actual != fills) {
-                std::fprintf(stderr, "differential failure at step %u\n", step);
-                CHECK(false);
-            }
-            compare_book(book, state, step % 113 == 0);
             const auto pos = std::ranges::find(state, id, &order::id);
             const auto found = book.find(id);
-            CHECK((pos == state.end()) == !found.has_value());
-            CHECK(!found || *found == *pos);
+            const bool lookup = (pos == state.end()) ? !found : found == *pos;
+            if (result != expected || actual != fills || !lookup ||
+                !same_book(book, state, step % 113 == 0)) {
+                std::fprintf(stderr, "differential failure at step %u\n", step);
+                test::lean_trace::mismatch(book, previous, state,
+                                           [&](auto& dump, const auto& view, bool engine) {
+                                               dump.command(cmd, engine ? result : expected,
+                                                            engine ? actual : fills, view);
+                                           });
+            }
         };
         verify(hybrid);
         verify(tree);
         verify(hybrid_btree);
         verify(pure_btree);
-        if constexpr (export_log) {
-            if (trace) {
-                trace->command(cmd, expected, fills, hybrid);
-            }
+        if (trace) {
+            trace->command(cmd, expected, fills, hybrid);
         }
         if (step >= checkpoint) {
             replay.prefetch(cmd);
             verify(replay);
         }
+        previous = std::move(state);
     }
     CHECK(hybrid.capture() == tree.capture() && hybrid.capture() == replay.capture());
 }
 
 template <class P, class Q, id_index_kind IdIndex, bool Tuned>
-void suite() {
-    run<P, Q, IdIndex, Tuned>(0xc001, 1, 2000, false);
-    run<P, Q, IdIndex, Tuned>(0xc002, 13, 5000, true);
-    run<P, Q, IdIndex, Tuned>(0xc003, 128, 15000, false);
-    run<P, Q, IdIndex, Tuned>(0xc004, 257, 10000, true);
+void suite(test::lean_trace* trace = nullptr) {
+    run<P, Q, IdIndex, Tuned>(0xc001, 1, 2000, false, trace);
+    run<P, Q, IdIndex, Tuned>(0xc002, 13, 5000, true, trace);
+    run<P, Q, IdIndex, Tuned>(0xc003, 128, 15000, false, trace);
+    run<P, Q, IdIndex, Tuned>(0xc004, 257, 10000, true, trace);
 }
 
 template <class P, class Q>
-void suite() {
-    suite<P, Q, id_index_kind::linear, false>();
+void suite(test::lean_trace* trace) {
+    suite<P, Q, id_index_kind::linear, false>(trace);
     suite<P, Q, id_index_kind::linear, true>();
     suite<P, Q, id_index_kind::grouped, false>();
     suite<P, Q, id_index_kind::grouped, true>();
@@ -175,12 +170,10 @@ void suite() {
 
 int main(int argc, char** argv) {
     test::lean_trace output(argc, argv);
-    if (output) {
-        trace = &output;
-    }
-    suite<u64, u64>();
-    suite<u64, u128>();
-    suite<u128, u64>();
-    suite<u128, u128>();
+    auto* trace = output ? &output : nullptr;
+    suite<u64, u64>(trace);
+    suite<u64, u128>(trace);
+    suite<u128, u64>(trace);
+    suite<u128, u128>(trace);
     output.close();
 }
