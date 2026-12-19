@@ -6,6 +6,13 @@
 #include <limits>
 #include <random>
 
+#ifdef __linux__
+#include <memory>
+#include <numeric>
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
 using namespace mazesoba;
 using u64 = std::uint64_t;
 
@@ -108,7 +115,65 @@ void check_shifts() {
     }
 }
 
+#ifdef __linux__
+// A correct result can conceal a load past the end of an array. Put the
+// last key or slot immediately before an inaccessible page, then repeat at
+// the other edge. The two arrays deliberately have different alignments.
+template <std::size_t N>
+[[gnu::noinline]] void check_edges(u64 (&keys)[N], detail::index (&slots)[N]) {
+    for (unsigned used = 0; used <= N; ++used) {
+        std::iota(keys, keys + N, u64{1});
+        std::iota(slots, slots + N, 1U);
+        for (u64 query = 0; query <= N + 1; ++query) {
+            const auto expected = std::lower_bound(keys, keys + used, query) - keys;
+            CHECK(detail::node_lower_bound<true>(keys, used, query) == expected);
+        }
+        if (used < N) {
+            detail::shift_entries<true, true>(keys, slots, 0, used);
+            detail::shift_entries<false, true>(keys, slots, 0, used);
+            for (unsigned i = 0; i < used; ++i) {
+                CHECK(keys[i] == i + 1 && slots[i] == i + 1);
+            }
+        }
+    }
+}
+
+template <std::size_t N>
+void guard_pages() {
+    const auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+    auto* mem = static_cast<std::byte*>(
+        mmap(nullptr, page * 5, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    CHECK(mem != MAP_FAILED);
+    CHECK(mprotect(mem + page, page, PROT_READ | PROT_WRITE) == 0);
+    CHECK(mprotect(mem + 3 * page, page, PROT_READ | PROT_WRITE) == 0);
+    struct prices {
+        u64 data[N];
+    };
+    struct levels {
+        detail::index data[N];
+    };
+    for (bool end : {false, true}) {
+        auto* a = mem + page + (end ? page - sizeof(prices) : 0);
+        auto* b = mem + 3 * page + (end ? page - sizeof(levels) : 0);
+        auto* keys = std::construct_at(reinterpret_cast<prices*>(a));
+        auto* slots = std::construct_at(reinterpret_cast<levels*>(b));
+        check_edges(keys->data, slots->data);
+        std::destroy_at(slots);
+        std::destroy_at(keys);
+    }
+    CHECK(munmap(mem, page * 5) == 0);
+}
+#endif
+
 int main() {
+#ifdef __linux__
+    guard_pages<8>();
+    guard_pages<15>();
+    guard_pages<31>();
+    guard_pages<36>();
+    guard_pages<40>();
+    guard_pages<63>();
+#endif
     check_shifts<3>();
     check_shifts<8>();
     check_shifts<15>();
