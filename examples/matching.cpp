@@ -1,5 +1,6 @@
 #include <mazesoba/order_book.hpp>
 
+#include <array>
 #include <cstdio>
 
 int main() {
@@ -28,5 +29,17 @@ int main() {
     if (restored.restore(checkpoint) != snapshot_error::none) {
         return 1;
     }
-    return restored.apply(cancel_order{{2}}).code == status::cancelled && restored.empty() ? 0 : 1;
+    // Commands after the checkpoint are already available in log order.
+    const std::array<pure_book::command, 3> suffix{
+        cancel_order{{2}}, pure_book::limit_order{{2}, side::buy, {9900}, {50}}, cancel_order{{2}}};
+    constexpr std::array expected{status::cancelled, status::accepted, status::cancelled};
+    for (std::size_t i = 0; i < suffix.size(); ++i) {
+        if (i + 1 < suffix.size()) {
+            restored.prefetch(suffix[i + 1]);
+        }
+        if (restored.apply(suffix[i]).code != expected[i]) {
+            return 1;
+        }
+    }
+    return restored.empty() ? 0 : 1;
 }

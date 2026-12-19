@@ -8,6 +8,12 @@
 
 namespace mazesoba::detail {
 
+inline void prefetch_read([[maybe_unused]] const void* address) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+    __builtin_prefetch(address, 0, 3);
+#endif
+}
+
 // Linear probing with backward-shift deletion. Each bucket stores the low
 // hash bits to skip unrelated order nodes on misses and during deletion.
 // Hits always check the complete ID, including in case of a hash collision.
@@ -27,6 +33,8 @@ public:
     id_index(index capacity, std::pmr::memory_resource* resource)
         : slots_(std::bit_ceil(std::size_t{capacity} * 2), entry{}, resource),
           mask_(slots_.size() - 1) {}
+
+    void prefetch(order_id id) const noexcept { prefetch_read(&slots_[mix(id) & mask_]); }
 
     [[nodiscard]] location lookup(order_id id, const auto& orders) const noexcept {
         const auto hash = mix(id);

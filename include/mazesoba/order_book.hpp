@@ -71,6 +71,15 @@ public:
     [[nodiscard]] std::optional<price> best_bid() const noexcept { return bid_.value(); }
     [[nodiscard]] std::optional<price> best_ask() const noexcept { return ask_.value(); }
 
+    // Hint for already available commands. The ID may change owners before
+    // apply, so only the initial probe address is computed here.
+    void prefetch(order_id id) const noexcept { ids_.prefetch(id); }
+    void prefetch(const limit_order& order) const noexcept { prefetch(order.id); }
+    void prefetch(cancel_order cancel) const noexcept { prefetch(cancel.id); }
+    void prefetch(const command& cmd) const noexcept {
+        std::visit([this](const auto& item) noexcept { prefetch(item.id); }, cmd);
+    }
+
     [[nodiscard]] std::optional<limit_order> find(order_id id) const noexcept {
         const auto slot = ids_.lookup(id, orders_).slot;
         if (slot == none) {

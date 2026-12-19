@@ -26,6 +26,10 @@ The transition function `step(S, c) = (S', result, trades)` produces an ordered 
 of trades. The mathematical state is independent of the external log position, clock,
 allocator, hash table layout, tree type, hybrid setting, and dense range.
 
+An ID prefetch is an identity operation on the state. It issues no result or trade.
+Removing all such hints from a replay must preserve every observable prefix. In
+particular, a hint cannot reserve a slot or establish that an ID is present or absent.
+
 ## Cancellation
 
 If the ID is absent, return `unknown_id`. Otherwise remove the unique matching order,

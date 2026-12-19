@@ -51,6 +51,7 @@ void run() {
         std::vector<order> stream(capacity);
         resource.locked = true;
         for (std::uint32_t i = 1; i <= capacity; ++i) {
+            book.prefetch(order_id{i});
             CHECK(book.apply(order{{i}, side::sell, {i}, {1}}).code == status::accepted);
         }
         std::size_t count = 0;

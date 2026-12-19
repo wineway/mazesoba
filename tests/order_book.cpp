@@ -37,6 +37,33 @@ static_assert(sizeof(default_book::price) == sizeof(u64));
 static_assert(sizeof(order_book<0, 18, u64, u128>::quantity) == sizeof(u128));
 static_assert(std::is_trivially_copyable_v<default_book::command>);
 static_assert(noexcept(std::declval<default_book&>().apply(cancel_order{})));
+static_assert(noexcept(
+    std::declval<const default_book&>().prefetch(std::declval<const default_book::command&>())));
+
+template <class Book>
+void prefetch_hints() {
+    using order = typename Book::limit_order;
+    Book book({2});
+    const order first{{0}, buy, {10}, {2}};
+    const order reused{{0}, sell, {15}, {7}};
+    const cancel_order cancel{{0}};
+    const typename Book::command later{cancel};
+    const auto& view = book;
+    view.prefetch(cancel);
+    view.prefetch(first);
+    CHECK(book.empty());
+    CHECK(book.apply(first).code == accepted);
+    const auto before = book.capture();
+    view.prefetch(order_id{std::numeric_limits<u64>::max()});
+    view.prefetch(reused);
+    view.prefetch(later);
+    CHECK(book.capture() == before);
+    CHECK(book.apply(cancel).code == cancelled);
+    CHECK(book.apply(reused).code == accepted);
+    CHECK(book.find({0}) == reused);
+    CHECK(book.apply(later).code == cancelled);
+    CHECK(book.empty());
+}
 
 template <class Fn>
 void throws_config(Fn fn) {
@@ -263,6 +290,7 @@ void snapshots() {
 
 template <class Book>
 void suite() {
+    prefetch_hints<Book>();
     config_tests<Book>();
     matching<Book>();
     rejection_and_capacity<Book>();

@@ -42,6 +42,25 @@ struct measurements {
     counters events;
 };
 
+template <bool Latency, class Book>
+void apply_batch(Book& book, const std::vector<typename Book::command>& batch, unsigned lookahead,
+                 digest& result, measurements& m) {
+    for (std::size_t i = 0; i < batch.size(); ++i) {
+        clock::time_point start;
+        if constexpr (Latency) {
+            start = clock::now();
+        }
+        if (lookahead && i + lookahead < batch.size()) {
+            book.prefetch(batch[i + lookahead]);
+        }
+        result.consume(book.apply(batch[i], result));
+        if constexpr (Latency) {
+            const auto stop = clock::now();
+            m.latency.push_back(std::chrono::duration_cast<ns>(stop - start).count());
+        }
+    }
+}
+
 template <class Book, bool Latency>
 digest replay(const options& cfg, const trace<Book>& input, measurements& m) {
     Book book({cfg.orders, {cfg.width ? center - cfg.width / 2 : 0}, cfg.width});
@@ -56,22 +75,13 @@ digest replay(const options& cfg, const trace<Book>& input, measurements& m) {
             result.consume(book.apply(cmd, result));
         }
         if (i < warmup_batches) {
-            for (const auto& cmd : b.timed) {
-                result.consume(book.apply(cmd, result));
-            }
+            apply_batch<false>(book, b.timed, cfg.prefetch, result, m);
         } else if constexpr (Latency) {
-            for (const auto& cmd : b.timed) {
-                const auto start = clock::now();
-                result.consume(book.apply(cmd, result));
-                const auto stop = clock::now();
-                m.latency.push_back(std::chrono::duration_cast<ns>(stop - start).count());
-            }
+            apply_batch<true>(book, b.timed, cfg.prefetch, result, m);
         } else {
             m.events.begin();
             const auto start = clock::now();
-            for (const auto& cmd : b.timed) {
-                result.consume(book.apply(cmd, result));
-            }
+            apply_batch<false>(book, b.timed, cfg.prefetch, result, m);
             m.elapsed += std::chrono::duration_cast<ns>(clock::now() - start);
             m.events.end();
         }
@@ -118,18 +128,18 @@ void run(const options& cfg) {
     };
     const double cost = static_cast<double>(m.elapsed.count()) / cfg.ops;
     constexpr auto tree = Book::sparse_tree == mazesoba::tree_kind::bplus ? "bplus" : "btree";
-    std::cout << "cpu,bits,workload,orders,ops,hot_pct,tree,hybrid,width,"
+    std::cout << "cpu,bits,workload,orders,ops,hot_pct,tree,hybrid,width,prefetch,"
                  "ns_per_op,ops_per_s,p50_ns,p99_ns,"
                  "p999_ns,order_bytes,level_bytes,id_bytes,dense_bytes,tree_bytes,total_bytes,"
                  "cycles,instructions,cache_references,cache_misses,branches,branch_misses,digest\n"
               << cfg.cpu << ',' << cfg.bits << ',' << cfg.workload << ',' << cfg.orders << ','
               << cfg.ops << ',' << cfg.hit << ',' << tree << ','
-              << (Book::use_hybrid ? "on" : "off") << ',' << cfg.width << ',' << std::fixed
-              << std::setprecision(3) << cost << ',' << std::setprecision(0) << 1e9 / cost << ','
-              << percentile(500) << ',' << percentile(990) << ',' << percentile(999) << ','
-              << m.memory.orders / cfg.orders << ',' << m.memory.levels / cfg.orders << ','
-              << m.memory.id_index << ',' << m.memory.dense_index << ',' << m.memory.sparse_index
-              << ',' << m.memory.total();
+              << (Book::use_hybrid ? "on" : "off") << ',' << cfg.width << ',' << cfg.prefetch << ','
+              << std::fixed << std::setprecision(3) << cost << ',' << std::setprecision(0)
+              << 1e9 / cost << ',' << percentile(500) << ',' << percentile(990) << ','
+              << percentile(999) << ',' << m.memory.orders / cfg.orders << ','
+              << m.memory.levels / cfg.orders << ',' << m.memory.id_index << ','
+              << m.memory.dense_index << ',' << m.memory.sparse_index << ',' << m.memory.total();
     for (const auto count : events) {
         std::cout << ',';
         if (cfg.perf) {
@@ -179,7 +189,7 @@ int main_impl(int argc, char** argv) {
         const auto value = arg.substr(eq + 1);
         if (arg == "--help") {
             std::cout << "mazesoba_bench [--cpu=N] [--perf] [--orders=N] [--ops=N] [--width=N] "
-                         "[--tree=bplus|btree] [--hybrid=auto|on|off] "
+                         "[--tree=bplus|btree] [--hybrid=auto|on|off] [--prefetch=0..511] "
                          "[--hit=0..100] [--bits=64/64|64/128|128/64|128/128] "
                          "[--workload=churn|post|cancel|partial|fill|sweep]\n";
             return 0;
@@ -193,6 +203,11 @@ int main_impl(int argc, char** argv) {
             cfg.ops = parse_number(value);
         } else if (name == "--hit") {
             cfg.hit = parse_number(value);
+        } else if (name == "--prefetch") {
+            cfg.prefetch = parse_number(value);
+            if (cfg.prefetch >= batch_size) {
+                throw std::invalid_argument("prefetch distance must be smaller than the batch");
+            }
         } else if (name == "--width") {
             cfg.width = parse_number(value);
             explicit_width = true;

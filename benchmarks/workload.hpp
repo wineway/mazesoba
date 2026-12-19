@@ -26,6 +26,7 @@ struct options {
     unsigned ops = 131072;
     unsigned hit = 90;
     unsigned width = 8192;
+    unsigned prefetch = 0;
     int cpu = -1;
     bool perf = false;
 };

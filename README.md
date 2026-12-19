@@ -168,6 +168,30 @@ You can also call `restore(header, span)` directly. Failure leaves the target un
 Success rebuilds all indexes. The application manages distributed commits and log sequence
 numbers. The core has no link-time dependency on a coroutine library, a log library, or Lean.
 
+### Prefetching a backlog
+
+When several commands are already available, the owner can hint that a future command
+will access the ID index. The const `prefetch` overloads accept an `order_id`, limit
+order, cancellation or command variant. Each hint targets the initial hash bucket and
+leaves the book unchanged. Apply every command in order, even when IDs are reused.
+The hint is optional and has no effect on platforms without a supported prefetch builtin.
+
+```cpp
+void replay(book& orders, std::span<const book::command> ready) {
+    constexpr std::size_t ahead = 8;
+    for (std::size_t i = 0; i < ready.size(); ++i) {
+        if (i + ahead < ready.size()) {
+            orders.prefetch(ready[i + ahead]);
+        }
+        (void)orders.apply(ready[i]);
+    }
+}
+```
+
+Process a lone command immediately. Choose a distance with the order book benchmark
+using `--prefetch=0` as the control. Distances are measured in commands, and the timer
+includes the hints. The [example](examples/matching.cpp) checks each replay result.
+
 ## Verification and performance
 
 - [Order book index optimization plan](docs/index-optimization-plan.md)
