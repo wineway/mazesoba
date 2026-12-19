@@ -1,5 +1,6 @@
 #pragma once
 
+#include <mazesoba/detail/grouped_id_index.hpp>
 #include <mazesoba/detail/id_index.hpp>
 #include <mazesoba/detail/price_index.hpp>
 #include <mazesoba/types.hpp>
@@ -33,10 +34,12 @@ struct memory_usage {
 // lifetime must cover the book. No allocation or suspension inside apply.
 template <unsigned PricePrecision, unsigned QuantityPrecision,
           representation PriceRep = std::uint64_t, representation QuantityRep = std::uint64_t,
-          bool UseHybrid = true, tree_kind Tree = tree_kind::bplus>
+          bool UseHybrid = true, tree_kind Tree = tree_kind::bplus,
+          id_index_kind IdIndex = id_index_kind::linear>
     requires(PricePrecision <= std::numeric_limits<PriceRep>::digits10 &&
              QuantityPrecision <= std::numeric_limits<QuantityRep>::digits10 &&
-             (Tree == tree_kind::bplus || Tree == tree_kind::btree))
+             (Tree == tree_kind::bplus || Tree == tree_kind::btree) &&
+             (IdIndex == id_index_kind::linear || IdIndex == id_index_kind::grouped))
 class order_book : public book_types<PricePrecision, QuantityPrecision, PriceRep, QuantityRep> {
     using types = book_types<PricePrecision, QuantityPrecision, PriceRep, QuantityRep>;
     using index = detail::index;
@@ -45,6 +48,7 @@ class order_book : public book_types<PricePrecision, QuantityPrecision, PriceRep
 public:
     static constexpr bool use_hybrid = UseHybrid;
     static constexpr tree_kind sparse_tree = Tree;
+    static constexpr id_index_kind id_policy = IdIndex;
 
     using typename types::apply_result;
     using typename types::command;
@@ -77,7 +81,7 @@ public:
     void prefetch(const limit_order& order) const noexcept { prefetch(order.id); }
     void prefetch(cancel_order cancel) const noexcept { prefetch(cancel.id); }
     void prefetch(const command& cmd) const noexcept {
-        std::visit([this](const auto& item) noexcept { prefetch(item.id); }, cmd);
+        std::visit([this](const auto& item) noexcept { this->prefetch(item.id); }, cmd);
     }
 
     [[nodiscard]] std::optional<limit_order> find(order_id id) const noexcept {
@@ -326,8 +330,7 @@ private:
 
     // A buy crosses at or above the ask. A sell crosses at or below the bid.
     template <side Side, class Sink>
-    apply_result execute(const limit_order& order, detail::id_index::location where,
-                         Sink& sink) noexcept {
+    apply_result execute(const limit_order& order, detail::id_location where, Sink& sink) noexcept {
         constexpr auto opposite = Side == side::buy ? side::sell : side::buy;
         const auto& contra = best<opposite>();
         auto remaining = order.amount;
@@ -350,9 +353,12 @@ private:
         }
 
         // A residual following any fill implies at least one freed slot.
-        // Deletions may have shifted the original empty hash bucket.
         if (remaining != order.amount) {
-            where = ids_.lookup(order.id, orders_);
+            // Grouped deletion preserves the original vacancy. Linear
+            // probing may have shifted another entry into that bucket.
+            if constexpr (IdIndex == id_index_kind::linear) {
+                where = ids_.lookup(order.id, orders_);
+            }
         } else if (size() == capacity()) {
             return {status::capacity_exceeded};
         }
@@ -361,8 +367,7 @@ private:
     }
 
     template <side Side>
-    void rest(const limit_order& order, quantity remaining,
-              detail::id_index::location where) noexcept {
+    void rest(const limit_order& order, quantity remaining, detail::id_location where) noexcept {
         auto& current = best<Side>();
         const auto create = [&]() noexcept {
             const auto id = levels_.acquire();
@@ -421,7 +426,9 @@ private:
     top bid_, ask_;
     detail::pool<order_node, &order_node::next> orders_;
     detail::pool<price_level, &price_level::head> levels_;
-    detail::id_index ids_;
+    std::conditional_t<IdIndex == id_index_kind::linear, detail::id_index,
+                       detail::grouped_id_index<>>
+        ids_;
     detail::price_index<PriceRep, UseHybrid, Tree> prices_;
 };
 

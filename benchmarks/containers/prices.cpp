@@ -29,9 +29,9 @@ struct sparse_prices {
     }
     void erase(Key key) { table.erase(nodes, key); }
 
-    slot pop(Key key) {
+    slot pop(Key) {
         const auto id = table.template best<false>(nodes);
-        erase(key);
+        table.template pop_best<false>(nodes);
         return id;
     }
 
@@ -49,7 +49,7 @@ struct hybrid_prices {
 
     slot pop(Key key) {
         const auto id = table.template best<ask>();
-        erase(key);
+        (void)table.template pop_best<ask>(key);
         return id;
     }
 
@@ -184,8 +184,7 @@ struct trace {
             check(index.get(final[i], none) == i);
         }
 
-        // The book knows the current best price. An iterator-based map can
-        // erase begin() directly, while price_index removes by that price.
+        // Both native indexes and iterator-based maps remove a known extremum.
         const unsigned count = std::min(4096u, n);
         std::vector<Key> best(count);
         for (unsigned i = 0; i < count; ++i) {

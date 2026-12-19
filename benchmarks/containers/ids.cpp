@@ -1,5 +1,6 @@
 #include "runner.hpp"
 
+#include <mazesoba/detail/grouped_id_index.hpp>
 #include <mazesoba/detail/id_index.hpp>
 
 #include <absl/container/flat_hash_map.h>
@@ -20,8 +21,9 @@ struct record {
 };
 static_assert(sizeof(record) == 32);
 
+template <class Table>
 struct native_ids {
-    mazesoba::detail::id_index table;
+    Table table;
 
     slot find(u64 key, const auto& orders) const { return table.lookup({key}, orders).slot; }
 
@@ -166,7 +168,11 @@ void compare(settings& cfg, unsigned n, bool scrambled) {
     const trace input(cfg, n, scrambled);
     group g(cfg, "id", 64, n, 0, scrambled ? "scrambled" : "sequential");
     g.add("mazesoba.id_index", [&]<bool>(replay& r) {
-        native_ids index{{n, r.resource()}};
+        native_ids<mazesoba::detail::id_index> index{{n, r.resource()}};
+        input.run(r, index);
+    });
+    g.add("mazesoba.grouped_id_index", [&]<bool>(replay& r) {
+        native_ids<mazesoba::detail::grouped_id_index<>> index{{n, r.resource()}};
         input.run(r, index);
     });
     compare<boost::unordered_flat_map>(g, input, "boost.unordered_flat_map", n);

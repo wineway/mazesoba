@@ -1,4 +1,5 @@
 #include "check.hpp"
+#include <mazesoba/detail/grouped_id_index.hpp>
 #include <mazesoba/detail/id_index.hpp>
 #include <mazesoba/detail/price_index.hpp>
 
@@ -60,13 +61,14 @@ void bitmap_test() {
     }
 }
 
+template <class Table>
 void id_test() {
     struct entry {
         order_id id;
     };
     constexpr std::uint32_t n = 1024;
     std::vector<entry> orders(n);
-    detail::id_index table(n, std::pmr::get_default_resource());
+    Table table(n, std::pmr::get_default_resource());
     std::mt19937_64 random(0x1251);
     const auto lookup = [&](order_id id) {
         return table.lookup(id, orders);
@@ -77,8 +79,8 @@ void id_test() {
         CHECK(where.slot == detail::none);
         table.insert(where, slot);
     };
-    // These IDs have identical low 32 hash bits. Deleting the first
-    // shifts the other into its bucket, without losing either identity.
+    // These IDs have identical low 32 hash bits. Deleting one must
+    // preserve the other even though their fingerprints are identical.
     constexpr order_id collision{0x65768ab95889ba95ULL};
     add(0, {0});
     add(1, collision);
@@ -101,6 +103,72 @@ void id_test() {
     }
     for (std::uint32_t i = 0; i < n; ++i) {
         CHECK(lookup(orders[i].id).slot == i);
+    }
+}
+
+void grouped_collisions() {
+    struct entry {
+        order_id id;
+    };
+    constexpr std::uint32_t n = 512;
+    auto* resource = std::pmr::get_default_resource();
+    detail::grouped_id_index<> native(n, resource);
+    detail::grouped_id_index<false> scalar(n, resource);
+    std::vector<entry> orders(n);
+    std::vector<order_id> keys;
+    // Start in the last group. Force wraparound and overflow counts
+    // above 255, including holes ahead of displaced live keys.
+    constexpr auto mask = std::bit_ceil((n + 5) / 6) - 1;
+    for (std::uint64_t id = 0; keys.size() < 2 * n; ++id) {
+        if ((detail::mix_id({id}) & mask) == mask) {
+            keys.push_back({id});
+        }
+    }
+    const auto lookup = [&](order_id id) {
+        const auto a = native.lookup(id, orders);
+        const auto b = scalar.lookup(id, orders);
+        CHECK(a.slot == b.slot && a.hash == b.hash && a.bucket == b.bucket);
+        return a;
+    };
+    const auto add = [&](std::uint32_t slot) {
+        const auto where = lookup(keys[slot]);
+        CHECK(where.slot == detail::none);
+        orders[slot].id = keys[slot];
+        native.insert(where, slot);
+        scalar.insert(where, slot);
+    };
+    const auto erase = [&](std::uint32_t slot) {
+        const auto where = lookup(keys[slot]);
+        CHECK(where.slot == slot);
+        native.erase(where.bucket, orders);
+        scalar.erase(where.bucket, orders);
+        CHECK(lookup(keys[slot]).slot == detail::none);
+    };
+    for (std::uint32_t i = 0; i < n; ++i) {
+        add(i);
+    }
+    std::mt19937 rng(4312);
+    for (unsigned round = 0; round < 10000; ++round) {
+        const auto i = static_cast<std::uint32_t>(rng() % n);
+        erase(i);
+        if (round % 250 == 0) {
+            for (std::uint32_t j = 0; j < n; ++j) {
+                CHECK(lookup(keys[j]).slot == (j == i ? detail::none : j));
+            }
+        }
+        std::swap(keys[i], keys[n + rng() % n]);
+        add(i);
+    }
+    for (std::uint32_t i = 0; i < n; ++i) {
+        erase(i);
+    }
+    for (std::uint32_t i = 0; i < n; ++i) {
+        add(i);
+    }
+    native.clear();
+    scalar.clear();
+    for (const auto id : keys) {
+        CHECK(lookup(id).slot == detail::none);
     }
 }
 
@@ -149,7 +217,10 @@ void check_price_indices() {
 
 int main() {
     bitmap_test();
-    id_test();
+    id_test<detail::id_index>();
+    id_test<detail::grouped_id_index<>>();
+    id_test<detail::grouped_id_index<false>>();
+    grouped_collisions();
     check_price_indices<side::buy>();
     check_price_indices<side::sell>();
 }

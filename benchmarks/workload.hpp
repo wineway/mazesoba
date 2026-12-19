@@ -22,6 +22,7 @@ struct options {
     std::string_view bits = "64/64";
     std::string_view tree = "bplus";
     std::string_view hybrid = "auto";
+    std::string_view ids = "linear";
     unsigned orders = 100000;
     unsigned ops = 131072;
     unsigned hit = 90;

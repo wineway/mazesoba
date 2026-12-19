@@ -38,6 +38,8 @@ enum class side : std::uint8_t { buy, sell };
 
 enum class tree_kind : std::uint8_t { bplus, btree };
 
+enum class id_index_kind : std::uint8_t { linear, grouped };
+
 struct cancel_order {
     order_id id;
     bool operator==(const cancel_order&) const = default;

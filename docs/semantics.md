@@ -96,11 +96,49 @@ emitting any trade.
 ## Preallocation bounds
 
 At most `N` orders can be live, so there are at most `N` nonempty price levels. The order
-and level pools each reserve `N` slots. The ID table uses the smallest power of two at
+and level pools each reserve `N` slots.
+
+### Linear ID index
+
+The default ID table uses the smallest power of two at
 least `2N`. A probe must reach either an empty bucket or the complete matching ID. A hash
 fragment alone cannot establish equality. Backward-shift deletion moves an entry into a
 hole when its circular probe path passes through that hole. It continues to the next
 originally empty bucket, keeping all surviving entries reachable.
+
+### Grouped ID index
+
+Reserve `G = bit_ceil(ceil(2N / 12))` groups. Each group stores twelve 32-bit
+order slots, twelve tag bytes, and a 32-bit counter. Since `N <= 2^32 - 1`,
+`G <= 2^30`. The initial group uses the low bits of the mixed ID. A location
+uses four lane bits in addition to the group index. The representation uses a
+64-bit size type and every counter is at most the live order count.
+
+For a live ID `x`, let `path(x)` be the circular interval from its initial group
+up to, and excluding, its stored group. An entry in its home group has an empty
+path. The invariant is
+
+```text
+overflow[g] = |{ x in live IDs : g in path(x) }|
+```
+
+Initially every count is zero. Insertion increments exactly the counters on the
+new path. Deletion clears the tag and decrements precisely those counters using
+the still-live order ID. Other entries keep their slots and paths. Each entry's
+tag records whether it is displaced and a nonzero fingerprint. The SIMD mask
+and the scalar mask must select the same lanes, and every candidate still needs
+a full ID comparison.
+
+A lookup checks the current group before it considers stopping. If its counter
+is zero, no live key starting at the search origin can occur later on that
+probe path. An empty lane alone cannot justify stopping. Remember the first
+vacancy and keep probing until absence is established and a vacancy is known.
+Search visits at most `G` groups. At least half the lanes are empty, so a miss
+always yields a valid insertion location. If matching removes makers before
+the incoming residual rests, that vacancy remains free. Incrementing the full
+path for the residual restores reachability even if earlier holes opened.
+
+### Price index pool
 
 Let `R` bound the number of trees sharing one node pool. A tree-only book uses one tree
 per side, so `R = 2`. A hybrid book splits each side's sparse prices into ranges below

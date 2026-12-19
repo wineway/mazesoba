@@ -128,17 +128,18 @@ void run(const options& cfg) {
     };
     const double cost = static_cast<double>(m.elapsed.count()) / cfg.ops;
     constexpr auto tree = Book::sparse_tree == mazesoba::tree_kind::bplus ? "bplus" : "btree";
-    std::cout << "cpu,bits,workload,orders,ops,hot_pct,tree,hybrid,width,prefetch,"
+    constexpr auto ids = Book::id_policy == mazesoba::id_index_kind::linear ? "linear" : "grouped";
+    std::cout << "cpu,bits,workload,orders,ops,hot_pct,tree,hybrid,width,prefetch,ids,"
                  "ns_per_op,ops_per_s,p50_ns,p99_ns,"
                  "p999_ns,order_bytes,level_bytes,id_bytes,dense_bytes,tree_bytes,total_bytes,"
                  "cycles,instructions,cache_references,cache_misses,branches,branch_misses,digest\n"
               << cfg.cpu << ',' << cfg.bits << ',' << cfg.workload << ',' << cfg.orders << ','
               << cfg.ops << ',' << cfg.hit << ',' << tree << ','
               << (Book::use_hybrid ? "on" : "off") << ',' << cfg.width << ',' << cfg.prefetch << ','
-              << std::fixed << std::setprecision(3) << cost << ',' << std::setprecision(0)
-              << 1e9 / cost << ',' << percentile(500) << ',' << percentile(990) << ','
-              << percentile(999) << ',' << m.memory.orders / cfg.orders << ','
-              << m.memory.levels / cfg.orders << ',' << m.memory.id_index << ','
+              << ids << ',' << std::fixed << std::setprecision(3) << cost << ','
+              << std::setprecision(0) << 1e9 / cost << ',' << percentile(500) << ','
+              << percentile(990) << ',' << percentile(999) << ',' << m.memory.orders / cfg.orders
+              << ',' << m.memory.levels / cfg.orders << ',' << m.memory.id_index << ','
               << m.memory.dense_index << ',' << m.memory.sparse_index << ',' << m.memory.total();
     for (const auto count : events) {
         std::cout << ',';
@@ -149,23 +150,34 @@ void run(const options& cfg) {
     std::cout << ',' << throughput.hash << '\n';
 }
 
-template <class Price, class Quantity, mazesoba::tree_kind Tree>
+template <class Price, class Quantity, mazesoba::tree_kind Tree, mazesoba::id_index_kind Ids>
 void select_index(const options& cfg) {
     if (cfg.hybrid == "on" || (cfg.hybrid == "auto" && cfg.width != 0)) {
-        run<mazesoba::order_book<2, 3, Price, Quantity, true, Tree>>(cfg);
+        run<mazesoba::order_book<2, 3, Price, Quantity, true, Tree, Ids>>(cfg);
     } else {
-        run<mazesoba::order_book<2, 3, Price, Quantity, false, Tree>>(cfg);
+        run<mazesoba::order_book<2, 3, Price, Quantity, false, Tree, Ids>>(cfg);
+    }
+}
+
+template <class Price, class Quantity, mazesoba::id_index_kind Ids>
+void select_tree(const options& cfg) {
+    if (cfg.tree == "bplus") {
+        select_index<Price, Quantity, mazesoba::tree_kind::bplus, Ids>(cfg);
+    } else if (cfg.tree == "btree") {
+        select_index<Price, Quantity, mazesoba::tree_kind::btree, Ids>(cfg);
+    } else {
+        throw std::invalid_argument("invalid --tree");
     }
 }
 
 template <class Price, class Quantity>
-void select_tree(const options& cfg) {
-    if (cfg.tree == "bplus") {
-        select_index<Price, Quantity, mazesoba::tree_kind::bplus>(cfg);
-    } else if (cfg.tree == "btree") {
-        select_index<Price, Quantity, mazesoba::tree_kind::btree>(cfg);
+void select_ids(const options& cfg) {
+    if (cfg.ids == "linear") {
+        select_tree<Price, Quantity, mazesoba::id_index_kind::linear>(cfg);
+    } else if (cfg.ids == "grouped") {
+        select_tree<Price, Quantity, mazesoba::id_index_kind::grouped>(cfg);
     } else {
-        throw std::invalid_argument("invalid --tree");
+        throw std::invalid_argument("invalid --ids");
     }
 }
 
@@ -190,6 +202,7 @@ int main_impl(int argc, char** argv) {
         if (arg == "--help") {
             std::cout << "mazesoba_bench [--cpu=N] [--perf] [--orders=N] [--ops=N] [--width=N] "
                          "[--tree=bplus|btree] [--hybrid=auto|on|off] [--prefetch=0..511] "
+                         "[--ids=linear|grouped] "
                          "[--hit=0..100] [--bits=64/64|64/128|128/64|128/128] "
                          "[--workload=churn|post|cancel|partial|fill|sweep]\n";
             return 0;
@@ -213,6 +226,8 @@ int main_impl(int argc, char** argv) {
             explicit_width = true;
         } else if (name == "--tree") {
             cfg.tree = value;
+        } else if (name == "--ids") {
+            cfg.ids = value;
         } else if (name == "--hybrid") {
             cfg.hybrid = value;
         } else if (name == "--workload") {
@@ -250,13 +265,13 @@ int main_impl(int argc, char** argv) {
     cfg.cpu = pin_cpu(cfg.cpu);
     using u128 = mazesoba::uint128_t;
     if (cfg.bits == "64/64") {
-        select_tree<u64, u64>(cfg);
+        select_ids<u64, u64>(cfg);
     } else if (cfg.bits == "64/128") {
-        select_tree<u64, u128>(cfg);
+        select_ids<u64, u128>(cfg);
     } else if (cfg.bits == "128/64") {
-        select_tree<u128, u64>(cfg);
+        select_ids<u128, u64>(cfg);
     } else if (cfg.bits == "128/128") {
-        select_tree<u128, u128>(cfg);
+        select_ids<u128, u128>(cfg);
     } else {
         throw std::invalid_argument("invalid --bits");
     }

@@ -22,13 +22,13 @@ std::uint64_t volume(std::span<const order> state) {
     return total;
 }
 
-template <bool Hybrid, tree_kind Tree>
+template <bool Hybrid, tree_kind Tree, id_index_kind IdIndex>
 void check_step(std::span<const order> state, const book::command& cmd) {
     reference::model<book> model(2);
     for (const auto& entry : state) {
         CHECK(model.apply(entry).second.empty());
     }
-    using candidate = order_book<0, 0, std::uint64_t, std::uint64_t, Hybrid, Tree>;
+    using candidate = order_book<0, 0, std::uint64_t, std::uint64_t, Hybrid, Tree, IdIndex>;
     candidate actual({2, {Hybrid ? 2U : 0U}, Hybrid ? 1U : 0U});
     auto header = actual.metadata();
     header.order_count = static_cast<std::uint32_t>(state.size());
@@ -56,6 +56,12 @@ void check_step(std::span<const order> state, const book::command& cmd) {
     } else {
         CHECK(std::ranges::equal(state, after.orders) && !filled);
     }
+}
+
+template <bool Hybrid, tree_kind Tree>
+void check_step(std::span<const order> state, const book::command& cmd) {
+    check_step<Hybrid, Tree, id_index_kind::linear>(state, cmd);
+    check_step<Hybrid, Tree, id_index_kind::grouped>(state, cmd);
 }
 } // namespace
 

@@ -33,9 +33,9 @@ void compare_book(const Book& book, const std::vector<typename Book::limit_order
     CHECK(!bid || !ask || *bid < *ask);
 }
 
-template <class P, class Q>
+template <class P, class Q, id_index_kind IdIndex>
 void run(u64 seed, unsigned capacity, unsigned steps, bool wide) {
-    using Book = order_book<2, 3, P, Q>;
+    using Book = order_book<2, 3, P, Q, true, tree_kind::bplus, IdIndex>;
     using order = typename Book::limit_order;
     using command = typename Book::command;
     using trade = typename Book::trade;
@@ -43,10 +43,12 @@ void run(u64 seed, unsigned capacity, unsigned steps, bool wide) {
     const P center = wide ? std::numeric_limits<P>::max() / 2 : 1000;
     const P start = center - 64;
     Book hybrid({capacity, {start}, 129});
-    order_book<2, 3, P, Q, false> tree({capacity});
-    order_book<2, 3, P, Q, true, tree_kind::btree> hybrid_btree({capacity, {start}, 129});
-    order_book<2, 3, P, Q, false, tree_kind::btree> pure_btree({capacity});
-    Book replay({capacity, {center}, 1});
+    order_book<2, 3, P, Q, false, tree_kind::bplus, IdIndex> tree({capacity});
+    order_book<2, 3, P, Q, true, tree_kind::btree, IdIndex> hybrid_btree({capacity, {start}, 129});
+    order_book<2, 3, P, Q, false, tree_kind::btree, IdIndex> pure_btree({capacity});
+    constexpr auto other =
+        IdIndex == id_index_kind::linear ? id_index_kind::grouped : id_index_kind::linear;
+    order_book<2, 3, P, Q, true, tree_kind::bplus, other> replay({capacity, {center}, 1});
     reference::model<Book> model(capacity);
     const auto checkpoint = steps / 4 + rng() % (steps / 2);
     std::vector<trade> actual;
@@ -127,18 +129,25 @@ void run(u64 seed, unsigned capacity, unsigned steps, bool wide) {
         verify(hybrid_btree);
         verify(pure_btree);
         if (step >= checkpoint) {
+            replay.prefetch(cmd);
             verify(replay);
         }
     }
     CHECK(hybrid.capture() == tree.capture() && hybrid.capture() == replay.capture());
 }
 
+template <class P, class Q, id_index_kind IdIndex>
+void suite() {
+    run<P, Q, IdIndex>(0xc001, 1, 2000, false);
+    run<P, Q, IdIndex>(0xc002, 13, 5000, true);
+    run<P, Q, IdIndex>(0xc003, 128, 15000, false);
+    run<P, Q, IdIndex>(0xc004, 257, 10000, true);
+}
+
 template <class P, class Q>
 void suite() {
-    run<P, Q>(0xc001, 1, 2000, false);
-    run<P, Q>(0xc002, 13, 5000, true);
-    run<P, Q>(0xc003, 128, 15000, false);
-    run<P, Q>(0xc004, 257, 10000, true);
+    suite<P, Q, id_index_kind::linear>();
+    suite<P, Q, id_index_kind::grouped>();
 }
 
 int main() {

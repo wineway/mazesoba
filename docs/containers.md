@@ -1,5 +1,9 @@
 # Container benchmarks for the matching engine
 
+The tables record the [d122856 baseline](https://github.com/wineway/mazesoba/tree/d122856d813b89b593b311f335ff0a0353e73e10).
+The current suite also measures `mazesoba.grouped_id_index` and uses known-extremum
+deletion for native price drains. Use the baseline revision to reproduce these tables.
+
 **Keep the hybrid price index when prices cluster in a known interval.**
 With 4,096 live prices inside an 8,192-price interval, replacing a random level
 took 4.04 ns with the hybrid B+ tree and 114.43 ns with the standalone B+ tree.

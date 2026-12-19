@@ -24,8 +24,16 @@ static_assert(!valid_book<0, 0, std::int64_t, u64>);
 template <tree_kind Kind>
 concept valid_tree = requires { typename order_book<2, 3, u64, u64, false, Kind>; };
 static_assert(!valid_tree<static_cast<tree_kind>(255)>);
+template <id_index_kind Kind>
+concept valid_ids = requires { typename order_book<2, 3, u64, u64, true, tree_kind::bplus, Kind>; };
+static_assert(!valid_ids<static_cast<id_index_kind>(255)>);
 using default_book = order_book<2, 3>;
 using pure_book = order_book<2, 3, u64, u64, false>;
+using grouped_book = order_book<2, 3, u64, u64, true, tree_kind::bplus, id_index_kind::grouped>;
+static_assert(default_book::id_policy == id_index_kind::linear);
+static_assert(grouped_book::id_policy == id_index_kind::grouped);
+static_assert(std::same_as<grouped_book::command, default_book::command>);
+static_assert(std::same_as<grouped_book::snapshot, default_book::snapshot>);
 static_assert(default_book::use_hybrid && default_book::sparse_tree == tree_kind::bplus);
 static_assert(!pure_book::use_hybrid && sizeof(pure_book) < sizeof(default_book));
 static_assert(std::same_as<pure_book::command, default_book::command>);
@@ -298,11 +306,46 @@ void suite() {
     snapshots<Book>();
 }
 
+void displaced_residual() {
+    grouped_book book({48});
+    // All IDs probe the last of eight groups first. The taker reserves a
+    // lane three groups away, then empties every group it probed through.
+    std::array<order_id, 37> keys{};
+    std::uint64_t next = 0;
+    for (auto& id : keys) {
+        while ((detail::mix_id({next}) & 7) != 7) {
+            ++next;
+        }
+        id = {next++};
+    }
+    using order = grouped_book::limit_order;
+    for (unsigned i = 0; i < 36; ++i) {
+        CHECK(book.apply(order{keys[i], sell, {100}, {1}}).remaining.value == 1);
+    }
+    const auto state = book.capture();
+    const order sweep{keys.back(), buy, {100}, {37}};
+    CHECK(book.apply(sweep).remaining.value == 1);
+    CHECK(book.find(sweep.id) == order{sweep.id, buy, {100}, {1}});
+    CHECK(book.apply(sweep).code == duplicate_id);
+    CHECK(book.apply(cancel_order{sweep.id}).code == cancelled);
+    CHECK(book.empty());
+
+    // Roll back a duplicate well beyond a full group and reuse all storage.
+    auto bad = state;
+    bad.orders.back().id = state.orders[24].id;
+    CHECK(book.restore(bad) == snapshot_error::duplicate_id);
+    CHECK(book.empty() && book.restore(state) == snapshot_error::none);
+    CHECK(book.capture() == state);
+}
+
 int main() {
+    displaced_residual();
     pure_index<tree_kind::bplus>();
     pure_index<tree_kind::btree>();
     suite<order_book<2, 3>>();
     suite<order_book<2, 18, u64, u128>>();
     suite<order_book<18, 3, u128, u64>>();
     suite<order_book<38, 38, u128, u128>>();
+    suite<grouped_book>();
+    suite<order_book<38, 38, u128, u128, true, tree_kind::btree, id_index_kind::grouped>>();
 }

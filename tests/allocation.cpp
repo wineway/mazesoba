@@ -35,10 +35,10 @@ private:
 
 using namespace mazesoba;
 
-template <class P, class Q, tree_kind Kind>
+template <class P, class Q, tree_kind Kind, id_index_kind IdIndex>
 void run() {
-    using Book = order_book<2, 3, P, Q, true, Kind>;
-    using Pure = order_book<2, 3, P, Q, false, Kind>;
+    using Book = order_book<2, 3, P, Q, true, Kind, IdIndex>;
+    using Pure = order_book<2, 3, P, Q, false, Kind, IdIndex>;
     using order = typename Book::limit_order;
     guarded_resource resource;
     constexpr std::uint32_t capacity = 10000;
@@ -92,8 +92,10 @@ void run() {
 
 template <class P, class Q>
 void test_trees() {
-    run<P, Q, tree_kind::bplus>();
-    run<P, Q, tree_kind::btree>();
+    run<P, Q, tree_kind::bplus, id_index_kind::linear>();
+    run<P, Q, tree_kind::btree, id_index_kind::linear>();
+    run<P, Q, tree_kind::bplus, id_index_kind::grouped>();
+    run<P, Q, tree_kind::btree, id_index_kind::grouped>();
 }
 
 int main() {

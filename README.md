@@ -73,8 +73,8 @@ Omit the trade callback to discard individual fill reports.
 
 ## Precision and integer widths
 
-`order_book<PricePrecision, QuantityPrecision, PriceRep, QuantityRep, UseHybrid, Tree>`
-accepts scaled unsigned integers. The last four parameters have defaults. The caller parses
+`order_book<PricePrecision, QuantityPrecision, PriceRep, QuantityRep, UseHybrid, Tree, IdIndex>`
+accepts scaled unsigned integers. The last five parameters have defaults. The caller parses
 external messages, scales the values, and checks their ranges. Read the raw integer through
 `.value`. Prices, quantities, and order IDs have distinct types. Changing a field's precision
 also changes its type.
@@ -132,13 +132,34 @@ and allocator overhead.
 - Inside the range, both sides share an array of price level slots and each side has its own
   hierarchical bitmap. Below and above the range, each side uses separate trees backed by a
   shared node pool. Both sides cache their best price. Price priority holds across all ranges.
-- Each price level has a doubly linked FIFO queue. The ID table uses open addressing and
-  backward-shift deletion with a maximum load factor of 50%. A hash match requires a full
-  ID comparison. Both tree types reserve enough space for every order to occupy a distinct
-  price level.
+- Each price level has a doubly linked FIFO queue. Both tree types reserve enough space
+  for every order to occupy a distinct price level.
 - The core `apply` path performs no allocations, locking, clock reads, or I/O. An application
   can create the book on an okonomiyaki shard, supply the shard's memory resource, and
   schedule coroutines between complete commands.
+
+### Order ID index
+
+The seventh template argument is `id_index_kind IdIndex = id_index_kind::linear`.
+Inspect it through `book::id_policy`. Both choices reserve at least two slots per
+possible live order and check the complete 64-bit ID on candidate matches.
+
+```cpp
+using namespace mazesoba;
+using grouped = order_book<2, 18, std::uint64_t, uint128_t, true,
+                           tree_kind::bplus, id_index_kind::grouped>;
+grouped book_with_groups({.max_orders = 100'000, .dense_start = {9900}, .dense_width = 201});
+```
+
+- `linear` probes 8-byte buckets and shifts surviving entries back on deletion.
+- `grouped` packs twelve tags, twelve slot IDs and a probe overflow count into
+  64 bytes. SSE2 or AArch64 NEON filters tags where available. Other targets use
+  scalar comparisons. Erasing a key leaves all other entries in place.
+
+Neither index resizes after construction. Memory use depends on capacity rounding.
+Use `memory().id_index` for the reserved byte count and compare the choices on a
+representative command stream. Concentrated hash collisions can lengthen probe paths
+for both policies.
 
 ## Snapshots and command replay
 
@@ -152,7 +173,8 @@ The application stores the snapshot and log position at the same command boundar
 persistence, encoding, ordering, and deduplication. Encode logical fields independently of
 the C++ memory layout. The target must be empty and match the snapshot version, integer
 widths, precisions, and maximum live order count. Recovery can change the tree type, hybrid
-setting, and dense range. These choices leave command, trade, and snapshot types unchanged.
+setting, dense range, and ID index. These choices leave command, trade, and snapshot types
+unchanged.
 
 ```cpp
 book orders({.max_orders = 100'000});
