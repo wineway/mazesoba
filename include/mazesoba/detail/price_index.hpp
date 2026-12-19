@@ -64,6 +64,30 @@ public:
         }
     }
 
+    // Requires the current best key. Return the new best level, or none.
+    template <side Side>
+    [[nodiscard]] index pop_best(Key key) noexcept {
+        constexpr bool descending = Side == side::buy;
+        auto& r = select<Side>();
+        if (key >= start_ && key - start_ < slots_.size()) {
+            const auto bit = static_cast<index>(key - start_);
+            assert(slots_[bit] != none);
+            slots_[bit] = none;
+            const auto next = r.dense.template pop_best<descending>(bit);
+            if (next != none) {
+                return slots_[next];
+            }
+            // The more competitive sparse range was already empty.
+            return (descending ? r.low : r.high).template best<descending>(nodes_);
+        }
+        auto& sparse = key < start_ ? r.low : r.high;
+        sparse.template pop_best<descending>(nodes_);
+        if (!sparse.empty()) {
+            return sparse.template best<descending>(nodes_);
+        }
+        return best<Side>();
+    }
+
     template <side Side>
     [[nodiscard]] index best() const noexcept {
         constexpr bool descending = Side == side::buy;
@@ -138,6 +162,12 @@ public:
     template <side Side>
     void erase(Key key) noexcept {
         trees_[Side == side::sell].erase(nodes_, key);
+    }
+
+    template <side Side>
+    [[nodiscard]] index pop_best(Key) noexcept {
+        trees_[Side == side::sell].template pop_best<Side == side::buy>(nodes_);
+        return best<Side>();
     }
 
     template <side Side>

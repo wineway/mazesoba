@@ -135,17 +135,21 @@ public:
     // stays valid until the entire tree is empty.
     void erase(arena& nodes, Key key) noexcept {
         assert(find(nodes, key) != none);
-        auto& root = nodes[root_];
-        erase_from(nodes, root, key);
-        if (root.used == 0) {
-            const auto old = root_;
-            if (root.leaf) {
-                root_ = first_ = last_ = none;
-            } else {
-                root_ = root.children[0];
-            }
-            nodes.release(old);
+        erase_from(nodes, nodes[root_], key);
+        shrink_root(nodes);
+    }
+
+    template <bool Descending>
+    void pop_best(arena& nodes) noexcept {
+        assert(!empty());
+        auto& leaf = nodes[Descending ? last_ : first_];
+        // Internal entries in a B-tree are distinct from the leaf keys.
+        if (leaf.used > minimum) {
+            leaf.erase(Descending ? leaf.used - 1U : 0U);
+            return;
         }
+        pop_extreme<Descending>(nodes, nodes[root_]);
+        shrink_root(nodes);
     }
 
     template <bool Descending, class Visitor>
@@ -179,17 +183,33 @@ private:
         left.used = right.used = minimum;
     }
 
-    // Deleting an internal entry consumes its predecessor. Extract it
-    // and repair underflow in the same descent.
-    std::pair<Key, index> pop_max(arena& nodes, node& n) noexcept {
-        if (n.leaf) {
-            --n.used;
-            return {n.keys[n.used], n.slots[n.used]};
+    void shrink_root(arena& nodes) noexcept {
+        const auto& root = nodes[root_];
+        if (root.used == 0) {
+            const auto old = root_;
+            if (root.leaf) {
+                root_ = first_ = last_ = none;
+            } else {
+                root_ = root.children[0];
+            }
+            nodes.release(old);
         }
-        auto& child = nodes[n.children[n.used]];
-        const auto entry = pop_max(nodes, child);
+    }
+
+    // Removing an internal entry also uses this path to extract its predecessor.
+    template <bool Descending>
+    std::pair<Key, index> pop_extreme(arena& nodes, node& n) noexcept {
+        if (n.leaf) {
+            const unsigned pos = Descending ? n.used - 1U : 0U;
+            const std::pair entry{n.keys[pos], n.slots[pos]};
+            n.erase(pos);
+            return entry;
+        }
+        const unsigned pos = Descending ? n.used : 0U;
+        auto& child = nodes[n.children[pos]];
+        const auto entry = pop_extreme<Descending>(nodes, child);
         if (child.used < minimum) {
-            repair(nodes, n, n.used);
+            repair(nodes, n, pos);
         }
         return entry;
     }
@@ -202,7 +222,7 @@ private:
         }
         auto& child = nodes[n.children[pos]];
         if (pos < n.used && n.keys[pos] == key) {
-            const auto [price, slot] = pop_max(nodes, child);
+            const auto [price, slot] = pop_extreme<true>(nodes, child);
             n.keys[pos] = price;
             n.slots[pos] = slot;
         } else {

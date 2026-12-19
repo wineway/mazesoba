@@ -141,16 +141,24 @@ public:
     // Requires a present key. Root contraction is the only height change.
     void erase(arena& nodes, Key key) noexcept {
         assert(find(nodes, key) != none);
-        erase_from(nodes, root_, key);
-        auto& root = nodes[root_];
-        if (root.used == 0) {
-            nodes.release(root_);
-            root_ = first_ = last_ = none;
-        } else if (!root.leaf && root.used == 1) {
-            const auto old = root_;
-            root_ = root.slots[0];
-            nodes.release(old);
+        erase_from(nodes, root_, [key](const node& n) { return n.lower_bound(key); });
+        shrink_root(nodes);
+    }
+
+    // The caller already knows the price at this end of the tree.
+    template <bool Descending>
+    void pop_best(arena& nodes) noexcept {
+        assert(!empty());
+        if constexpr (!Descending) {
+            auto& first = nodes[first_];
+            // This leaf keeps its maximum, so no ancestor needs updating.
+            if (first.used > minimum) {
+                first.erase(0);
+                return;
+            }
         }
+        erase_from(nodes, root_, [](const node& n) { return Descending ? n.used - 1U : 0U; });
+        shrink_root(nodes);
     }
 
     template <bool Descending, class Visitor>
@@ -198,16 +206,28 @@ private:
         parent.insert(pos + 1, right.maximum(), right_id);
     }
 
-    void erase_from(arena& nodes, index id, Key key) noexcept {
+    void shrink_root(arena& nodes) noexcept {
+        const auto& root = nodes[root_];
+        if (root.used == 0) {
+            nodes.release(root_);
+            root_ = first_ = last_ = none;
+        } else if (!root.leaf && root.used == 1) {
+            const auto old = root_;
+            root_ = root.slots[0];
+            nodes.release(old);
+        }
+    }
+
+    void erase_from(arena& nodes, index id, const auto& position) noexcept {
         auto& parent = nodes[id];
-        const auto pos = parent.lower_bound(key);
+        const auto pos = position(parent);
         assert(pos < parent.used);
         if (parent.leaf) {
             parent.erase(pos);
             return;
         }
         auto& child = nodes[parent.slots[pos]];
-        erase_from(nodes, parent.slots[pos], key);
+        erase_from(nodes, parent.slots[pos], position);
         parent.keys[pos] = child.maximum();
         if (child.used < minimum) {
             repair(nodes, parent, pos);

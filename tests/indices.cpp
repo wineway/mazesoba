@@ -36,6 +36,27 @@ void bitmap_test() {
             expected.erase(expected.begin());
             compare();
         }
+        std::mt19937 random(count);
+        for (unsigned i = 0; i < std::min(count, 2000U); ++i) {
+            const auto bit = static_cast<std::uint32_t>(random() % count);
+            bits.set(bit);
+            expected.insert(bit);
+        }
+        while (!expected.empty()) {
+            if (random() & 1) {
+                const auto bit = *expected.begin();
+                expected.erase(bit);
+                CHECK(bits.pop_best<false>(bit) ==
+                      (expected.empty() ? detail::none : *expected.begin()));
+            } else {
+                const auto bit = *expected.rbegin();
+                expected.erase(bit);
+                CHECK(bits.pop_best<true>(bit) ==
+                      (expected.empty() ? detail::none : *expected.rbegin()));
+            }
+            CHECK(bits.best<false>() == (expected.empty() ? detail::none : *expected.begin()));
+            CHECK(bits.best<true>() == (expected.empty() ? detail::none : *expected.rbegin()));
+        }
     }
 }
 
@@ -112,7 +133,8 @@ void prices() {
     CHECK(j == size);
     for (std::uint32_t i = 0; i < size; ++i) {
         CHECK(prices.template best<Side>() == slot(i));
-        prices.template erase<Side>(keys[slot(i)]);
+        const auto next = prices.template pop_best<Side>(keys[slot(i)]);
+        CHECK(next == (i + 1 == size ? detail::none : slot(i + 1)));
     }
     CHECK(prices.template best<Side>() == detail::none);
 }

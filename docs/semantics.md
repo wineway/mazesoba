@@ -131,6 +131,26 @@ key replaces it with the maximum key and corresponding slot from the left subtre
 Borrowing and merging transfer entries through the parent separator. The minimum and
 maximum prices reside in the outermost leaves.
 
+### Removing the best price
+
+Let `p` be the cached extremum for a side. Only when the last order at `p` leaves
+may the implementation replace key deletion and a fresh search by `pop_best`.
+The required result is the extremum of the previous price set with `p` removed,
+or the empty sentinel. Deleting any other level leaves the cached extremum valid.
+
+For a tree, the extremal key is on the path taking only first or only last children.
+The same occupancy repairs and root contraction apply as for a key lookup. A B-tree
+can remove either leaf extremum directly if the leaf stays sufficiently full.
+A B+ tree can do so for the minimum because its separators store child maxima.
+Deleting the maximum requires updating the affected ancestor maxima.
+
+For a dense price, clearing its bit can empty a word. Clear each parent bit exactly
+when its child word becomes empty. The first nonempty word encountered contains
+the successor or a branch leading to it. All its bits cover a consecutive interval
+that contained the old extremum, so every remaining price outside the interval
+is less competitive. If all words on the path become empty, the next price can
+only be in the lower sparse range for bids or the upper sparse range for asks.
+
 ### Equivalence of index configurations
 
 Both trees handle full nodes on descent, so looking up an existing price during insertion

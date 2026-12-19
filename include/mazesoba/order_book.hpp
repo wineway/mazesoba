@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cassert>
 #include <functional>
 #include <optional>
 #include <span>
@@ -395,13 +396,16 @@ private:
         ids_.erase(bucket, orders_);
         orders_.release(slot);
         if (level.head == none) {
-            prices_.template erase<Side>(level.limit.get().value);
-            levels_.release(level_id);
             auto& current = best<Side>();
+            const auto key = level.limit.get().value;
             if (current.level == level_id) {
-                const auto next = prices_.template best<Side>();
+                assert(prices_.template best<Side>() == level_id);
+                const auto next = prices_.template pop_best<Side>(key);
                 current = next == none ? top{} : top{levels_[next].limit.get(), next};
+            } else {
+                prices_.template erase<Side>(key);
             }
+            levels_.release(level_id);
         }
     }
 

@@ -97,10 +97,13 @@ void exercise_tree() {
             CHECK(t.find(nodes, price(key)) == key);
             if (round % 4 == 0) {
                 CHECK(t.template best<false>(nodes) == key);
+                t.template pop_best<false>(nodes);
             } else if (round % 4 == 1) {
                 CHECK(t.template best<true>(nodes) == key);
+                t.template pop_best<true>(nodes);
+            } else {
+                t.erase(nodes, price(key));
             }
-            t.erase(nodes, price(key));
             present[key] = false;
             CHECK(t.find(nodes, price(key)) == detail::none);
             if (--remaining % 2048 == 0) {

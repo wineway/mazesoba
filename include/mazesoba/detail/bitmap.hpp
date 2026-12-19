@@ -38,15 +38,14 @@ public:
         }
     }
 
-    void reset(index bit) noexcept {
-        for (unsigned layer = 0; layer < depth_; ++layer) {
-            auto& word = words_[offsets_[layer] + (bit >> 6)];
-            word &= ~(std::uint64_t{1} << (bit & 63));
-            if (word) {
-                break;
-            }
-            bit >>= 6;
-        }
+    void reset(index bit) noexcept { remove<false>(bit); }
+
+    // For a known extremum the first nonempty word on its path contains
+    // the successor. A single occupied neighbor avoids the upper layers.
+    template <bool Descending>
+    [[nodiscard]] index pop_best(index bit) noexcept {
+        assert(bit != none && bit == best<Descending>());
+        return remove<true, Descending>(bit);
     }
 
     template <bool Descending>
@@ -54,12 +53,7 @@ public:
         if (!depth_ || words_.back() == 0) {
             return none;
         }
-        index pos = 0;
-        for (unsigned layer = depth_; layer != 0; --layer) {
-            const auto word = words_[offsets_[layer - 1] + pos];
-            pos = (pos << 6) | extreme<Descending>(word);
-        }
-        return pos;
+        return descend<Descending>(depth_ - 1, 0, words_.back());
     }
 
     template <bool Descending, class Visitor>
@@ -75,6 +69,32 @@ public:
     }
 
 private:
+    template <bool SelectNext, bool Descending = false>
+    index remove(index bit) noexcept {
+        for (unsigned layer = 0; layer < depth_; ++layer) {
+            auto& word = words_[offsets_[layer] + (bit >> 6)];
+            word &= ~(std::uint64_t{1} << (bit & 63));
+            if (word) {
+                if constexpr (SelectNext) {
+                    return descend<Descending>(layer, bit >> 6, word);
+                }
+                break;
+            }
+            bit >>= 6;
+        }
+        return none;
+    }
+
+    template <bool Descending>
+    [[nodiscard]] index descend(unsigned layer, index pos, std::uint64_t word) const noexcept {
+        pos = (pos << 6) | extreme<Descending>(word);
+        while (layer) {
+            word = words_[offsets_[--layer] + pos];
+            pos = (pos << 6) | extreme<Descending>(word);
+        }
+        return pos;
+    }
+
     template <bool Descending>
     static index extreme(std::uint64_t word) noexcept {
         assert(word != 0);
