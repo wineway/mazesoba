@@ -20,6 +20,15 @@ template <representation Key, std::size_t N>
 [[nodiscard]] unsigned scalar_lower_bound(const Key (&keys)[N], unsigned used, Key key) noexcept {
     assert(used <= N);
     unsigned pos = 0;
+    if constexpr (std::same_as<Key, std::uint64_t> && N >= 8) {
+        // Skip a sorted group by its maximum. In the first qualifying
+        // group only the preceding three keys can be smaller.
+        for (; pos + 4 <= used; pos += 4) {
+            if (keys[pos + 3] >= key) {
+                return pos + (keys[pos] < key) + (keys[pos + 1] < key) + (keys[pos + 2] < key);
+            }
+        }
+    }
     while (pos < used && keys[pos] < key) {
         ++pos;
     }

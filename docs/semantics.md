@@ -30,6 +30,22 @@ An ID prefetch is an identity operation on the state. It issues no result or tra
 Removing all such hints from a replay must preserve every observable prefix. In
 particular, a hint cannot reserve a slot or establish that an ID is present or absent.
 
+### Ready commands
+
+For an immutable sequence `c[0..k)`, define `S[0] = S` and
+`(S[i+1], r[i], t[i]) = step(S[i], c[i])`. The observable callback stream of
+`apply_ready` concatenates each trade sequence `t[i]` followed by exactly one
+result `r[i]`. The empty sequence leaves the book unchanged. A rejection emits
+its result and processing continues.
+
+Hash preparation must give lane `i` the scalar hash of the ID in `c[i]`. All
+hash operations are lane-local unsigned arithmetic modulo `2^64`. A prepared
+hash and the address of its initial probe depend only on the command and
+fixed table size. The probe itself must use `S[i]`. Induction on `i` then
+establishes equivalence with individual calls, including when an earlier
+command fills, cancels or reuses the same ID. Partitioning a log at any
+command boundary preserves every subsequent result.
+
 ## Cancellation
 
 If the ID is absent, return `unknown_id`. Otherwise remove the unique matching order,
@@ -93,7 +109,7 @@ emitting any trade.
   prices must equal the abstract extrema. These properties connect the optimized
   implementation to the model.
 
-## Preallocation bounds
+## Index representations and preallocation bounds
 
 At most `N` orders can be live, so there are at most `N` nonempty price levels. The order
 and level pools each reserve `N` slots.
@@ -126,8 +142,8 @@ Initially every count is zero. Insertion increments exactly the counters on the
 new path. Deletion clears the tag and decrements precisely those counters using
 the still-live order ID. Other entries keep their slots and paths. Each entry's
 tag records whether it is displaced and a nonzero fingerprint. The SIMD mask
-and the scalar mask must select the same lanes, and every candidate still needs
-a full ID comparison.
+and the scalar mask must select the same lanes. An external ID lookup must
+compare the complete ID on every candidate hit.
 
 A lookup checks the current group before it considers stopping. If its counter
 is zero, no live key starting at the search origin can occur later on that
@@ -137,6 +153,58 @@ Search visits at most `G` groups. At least half the lanes are empty, so a miss
 always yields a valid insertion location. If matching removes makers before
 the incoming residual rests, that vacancy remains free. Incrementing the full
 path for the residual restores reachability even if earlier holes opened.
+
+### Known makers
+
+For a live grouped order slot `s` there is exactly one occupied bucket
+`b = 16g + l` whose slot equals `s`, with `g < G` and `0 <= l < 12`.
+The FIFO head establishes that the maker slot is live. A tag probe for
+this slot must therefore give the same bucket as a lookup by full ID.
+The home-lane hint stores `l` only if `g` is the home group. Otherwise it
+requests a slot probe. The three-byte hint decodes to `b` whenever
+`G <= 2^20`, since then `b < 2^24`. Larger tables always probe by slot.
+
+Insertion initializes this relation for each order, including a residual,
+a reused slot and every restored entry. Partial fills preserve it. Removing
+another entry never moves `s`. Deleting `s` invalidates the hint at the same
+time as the order. Linear deletion moves surviving entries and does not
+support these hints.
+
+### Sparse node refinement
+
+For a sorted live prefix `K[0..u)` of capacity `C` and query `x`, define
+`r = |{ i < u : K[i] < x }|`. Prove that `0 <= r <= u`, that each live key
+before `r` is smaller than `x`, and that each live key from `r` onward is at
+least `x`. Equality selects the first qualifying child maximum in a B+ tree
+and can resolve a level stored inside a B-tree. All physical cells are
+initialized. There is no invariant on the values of inactive keys.
+
+- In the scalar search, the last key of a sorted group of four bounds
+  the other three. A maximum below `x` advances the rank by four. When
+  the maximum qualifies, counting the smaller keys among the first three
+  gives the remaining rank. An incomplete group uses a bounded scan.
+- An AVX-512 comparison sets bit `i` for `K[i] >= x`. OR at physical
+  offsets makes an overlapping final load idempotent. Setting bit `u`
+  bounds the first set bit by `u`, independent of the inactive suffix.
+  This path requires `C < 64`, so the stop bit always fits.
+- AVX2 flips the sign bit of both operands. Signed comparison then gives
+  unsigned order. For key `i` let `b = 8 * floor(i / 8)`, `a = min(b, C - 8)`
+  and `l = i - a`. The packed bit is `b + 2 * (l mod 4) + floor(l / 4)`.
+  This mapping is injective. The live mask selects just these bits for
+  `i < u`, excluding replicated lanes from the last block. Counting the
+  selected less-than bits gives `r`.
+- NEON subtracts all-ones comparison lanes to add one per smaller key.
+  The disjoint vector groups and scalar tail partition the live prefix.
+- For split prices, `K[i] = high[i] * 2^64 + low[i]`. The high column is
+  sorted. Equal high endpoints imply a uniform high word and a sorted low
+  column. Otherwise the first qualifying high word excludes every smaller
+  high word. Only its equal-high run can require further comparisons.
+- For `0 <= first <= last < C`, the mask `2^last - 2^first` selects exactly
+  `[first, last)`. Insertion copies each selected pair of key and slot
+  from `i` to `i+1` in descending block order. Erasure copies from `i+1` to
+  `i` in ascending block order. This preserves unread sources and writes
+  only the destination range. Splits, merges and rotations must preserve
+  the same sequence of pairs, including both words of each split price.
 
 ### Price index pool
 
