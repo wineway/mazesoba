@@ -99,28 +99,4 @@ theorem leaf_merge (l r : List Nat) (left right : Nat)
     rw [eq] at links
     simpa using links
 
-variable {d s : Nat} {z : Root d s} {xs : Rows}
-
-def indexWalk (z : Root d s) (xs : Rows) (side : Side) : Option Rows :=
-  if xs.isEmpty then some [] else if s = 0 then
-    (chunks (plan s z.height z.shape) xs).bind fun parts =>
-      linkedWalk ((List.range parts.length).zip parts) side
-  else walk z xs side
-
-theorem index_walk (hd : 2 ≤ d) (pad : s ≤ 1) (h : z.OK)
-    (len : xs.length = z.size) (side : Side) :
-    indexWalk z xs side = some (Rows.visit side xs) := by
-  rw [indexWalk]
-  split
-  next nil => simp [Rows.visit, List.isEmpty_iff.mp nil]
-  split
-  next bplus =>
-    subst s
-    have w := plan_size hd pad h.aligned h.minLeaf h.minBranch
-    unfold Root.size at len
-    obtain ⟨parts, eq, flat, _⟩ := chunks_ok (xs := xs) (rs := plan 0 z.height z.shape) (by omega)
-    rw [eq]
-    exact (linked_slots List.nodup_range List.length_range side).trans (by rw [flat])
-  · exact walk_ok hd pad h len side
-
 end Mazesoba.Storage.Tree

@@ -114,6 +114,27 @@ def large : Test Unit := do
 /-- Fault controls distinguish an empty book from a missing slot or an
 unprepared lane. A broken maker lookup still records the trade sent first. -/
 def faults : Test Unit := do
+  for kind in [Kind.bplus, .btree] do
+    let cfg := defaultCfg 2
+    let policy : Policy := {hybrid := false, kind}
+    let some full := (runExec cfg (.init policy _)
+      [order 0 .sell 10 1, order 1 .sell 11 1]).answer | throw "leaf setup"
+    let tree := full.ask.index.high
+    let q := tree.chain.links
+    let missing := {q with next := {q.next with start := none}}
+    let bad := {tree with chain := {tree.chain with links := missing}}
+    let broken := {full with ask := {full.ask with index := {full.ask.index with high := bad}}}
+    unless bad.best .sell = none && (exec cfg broken (.cancel 0)).answer.isNone do
+      throw "missing first leaf was treated as an empty range"
+    let missing := {q with prev := {q.prev with start := none}}
+    let noLast := {tree with chain := {tree.chain with links := missing}}
+    unless noLast.best .buy = none do throw "missing last leaf was ignored"
+    if kind == .bplus then
+      let cycle : Fifo :=
+        ⟨q.next.set q.next.start q.next.start, q.prev.set q.prev.start q.prev.start⟩
+      let looped := {tree with chain := {tree.chain with links := cycle}}
+      unless (looped.visit .sell).isNone && (looped.visit .buy).isNone do
+        throw "cyclic leaf chain was traversed"
   let cfg := defaultCfg 1
   let b := Impl.init (defaultPolicy 0 0) cfg.priceWidth
   let some (live, _) := (exec cfg b (order 0 .sell 10 1)).answer | throw "fault setup"

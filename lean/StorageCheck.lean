@@ -182,6 +182,19 @@ def advance (state : Fixture) (tokens : List String) : Check Fixture := do
       let some next := (if grows then arena.reserve cap out.root.nodes
           else arena.release out.root.nodes) | throw "tree allocation fault"
       unless next.pool.size = out.root.nodes do throw "node pool count mismatch"
+      let names := out.chain.names
+      let q := out.chain.links
+      unless names.length = out.root.leafCount &&
+          q.next.walk names names.length q.next.start = some names &&
+          q.prev.walk names.reverse names.length q.prev.start = some names.reverse do
+        throw "maintained leaf chain mismatch"
+      for slots in [next.live, next.live.reverse] do
+        let placed := Arena.assign out slots
+        unless placed.slots = slots && placed.leaves.map Prod.fst = names do
+          throw "assigned leaf count mismatch"
+        for (name, slot) in placed.leaves do
+          unless placed.resolve name = some slot && next.pool.live slot do
+            throw "unresolved leaf slot"
       return .tree p w out cap next (deep || out.root.height ≥ 2)
         (hit || (tokens.head? == some "H" && z.root.nodes < out.root.nodes))
     | .ids p n xs stored =>

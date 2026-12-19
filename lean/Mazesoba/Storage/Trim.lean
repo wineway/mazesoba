@@ -54,7 +54,8 @@ def trim (b : Impl p cfg.priceWidth) (d : Side) (row : Row) (slot : Nat) :
     | none => none
     | some pool =>
       if a.cache = some row then
-        (a.index.remove row (some d)).map fun idx => ⟨idx, idx.after d row, pool, row.slot⟩
+        (a.index.remove row (some d)).bind fun idx =>
+          (idx.readAfter d row).map fun top => ⟨idx, top, pool, row.slot⟩
       else
         (a.index.remove row none).map fun idx => ⟨idx, a.cache, pool, row.slot⟩
 
@@ -121,8 +122,8 @@ theorem trim_ok (r : Rep cfg b s) (live : x ∈ (b.lane d).items)
     split
     next best =>
       obtain ⟨idx, eq, valid, edit, after⟩ := Index.pop_best v.index r.fit best
-      rw [eq]
-      exact ⟨_, rfl, complete idx _ valid edit after⟩
+      rw [eq, Option.some_bind, after]
+      exact ⟨_, rfl, complete idx _ valid edit rfl⟩
     next other =>
       obtain ⟨idx, eq, valid, edit, _⟩ :=
         Index.remove_ok (endpoint := none) v.index existing (by simp)
@@ -144,7 +145,8 @@ theorem trim_charge (r : Rep cfg b s) (live : xRow ∈ (b.lane d).index.rows) (s
       dsimp only at done
       split at done
       next top =>
-        obtain ⟨idx, edit, rfl⟩ := Option.map_eq_some.mp done
+        obtain ⟨idx, edit, next⟩ := Option.bind_eq_some.mp done
+        obtain ⟨_, _, rfl⟩ := Option.map_eq_some.mp next
         exact Index.decrease (r.lane d).index live (by simp [top]) edit
       next other =>
         obtain ⟨idx, edit, rfl⟩ := Option.map_eq_some.mp done

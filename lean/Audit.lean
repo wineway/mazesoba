@@ -13,6 +13,7 @@ the audit. Theorem checking itself uses the Lean kernel. -/
 #print axioms Mazesoba.checkpoint_history
 #print axioms Mazesoba.Storage.init_rep
 #print axioms Mazesoba.Storage.get_level_allocates
+#print axioms Mazesoba.Storage.Rep.node_layout
 #print axioms Mazesoba.Storage.Fifo.traverse
 #print axioms Mazesoba.Storage.observe_rep
 #print axioms Mazesoba.Storage.Id.Fields.add_valid
@@ -20,6 +21,10 @@ the audit. Theorem checking itself uses the Lean kernel. -/
 #print axioms Mazesoba.Storage.Id.Fields.lookup_ok
 #print axioms Mazesoba.Storage.Id.Fields.maker_ok
 #print axioms Mazesoba.Storage.Node.lower_rank
+#print axioms Mazesoba.Storage.Tree.Root.put_leaves
+#print axioms Mazesoba.Storage.Tree.Root.remove_leaves
+#print axioms Mazesoba.Storage.Tree.Root.visit_ok
+#print axioms Mazesoba.Storage.Tree.Root.best_ok
 #print axioms Mazesoba.Storage.Bitmap.Image.change_ok
 #print axioms Mazesoba.Storage.Index.pop_best
 #print axioms Mazesoba.Storage.concrete_ok
@@ -124,6 +129,20 @@ example {keys : List Nat} {cap key : Nat} (fit : keys.length ≤ cap)
     Node.lower p w cap key keys stale = Node.rank key keys :=
   Node.lower_rank fit sorted bounds query p stale
 
+example {m k : Nat} {z y : Tree.Root m k} {hit : Bool} {i : Nat}
+    (hd : 2 ≤ m) (ok : z.OK) (done : z.put i hit = some y) :
+    Tree.LeafEdit z.shape.leaves y.shape.leaves := Tree.Root.put_leaves hd ok done
+
+example {m k i : Nat} {z y : Tree.Root m k} (hd : 2 ≤ m) (ok : z.OK)
+    (done : z.remove i = some y) :
+    Tree.LeafEdit y.shape.leaves z.shape.leaves := Tree.Root.remove_leaves hd ok done
+
+example {z : Sparse p w} (h : z.OK) (d : Side) :
+    z.root.visit z.chain z.rows d = some (Rows.visit d z.rows) := Sparse.visit_ok h d
+
+example {z : Sparse p w} (h : z.OK) (d : Side) :
+    z.root.best z.chain z.rows d = some (Rows.top d z.rows) := Sparse.best_ok h d
+
 example {z : Sparse p w} {x : Row} (h : z.OK) (bound : x.key < 2^w.bits) :
     ∃ out, z.put x = some out ∧ out.OK ∧ out.rows = Sparse.write x z.rows ∧
       z.root.shape.nodes + (if z.root.shape.used = 2*p.kind.degree w then 2 else 0) ≤
@@ -141,7 +160,7 @@ example {z : Index p w} (h : z.OK) :
 example {z : Index p w} {d : Side} {x : Row} (h : z.OK)
     (fit : p.width ≤ sentinel) (best : Rows.top d z.rows = some x) :
     ∃ out, z.remove x (some d) = some out ∧ out.OK ∧ out.rows = Rows.erase x.key z.rows ∧
-      out.after d x = Rows.top d out.rows := Index.pop_best h fit best
+      out.readAfter d x = some (Rows.top d out.rows) := Index.pop_best h fit best
 
 example {key : Nat} (r : Rep cfg b s) (room : s.size < cfg.capacity)
     (fits : key < 2^cfg.priceWidth.bits) (d : Side) :
@@ -154,6 +173,12 @@ example {key : Nat} (r : Rep cfg b s) (room : s.size < cfg.capacity)
           ∃ slots next, Arena.acquireMany cap k pool = some (slots, next) ∧
             slots.length = k ∧ Pool.OK cap next (slots ++ live) ∧
             ∀ slot ∈ slots, slot < cap ∧ slot < sentinel := get_level_allocates r room fits d
+
+example (r : Rep cfg b s) (slots : List Nat) (perm : slots.Perm b.arena.live) :
+    let forest := Arena.layout b.trees slots
+    forest.map Arena.Placement.tree = b.trees ∧ forest.flatMap Arena.Placement.slots = slots ∧
+      slots.Nodup ∧ ∀ a ∈ forest, a.OK ∧
+        ∀ slot ∈ a.slots, b.arena.pool.live slot ∧ slot < sentinel := r.node_layout slots perm
 
 example (r : Rep cfg b s) :
     b.arena.pool.size = b.nodeCount ∧
@@ -273,7 +298,19 @@ run_cmd do
     ``Mazesoba.Storage.Tree.rotate_left, ``Mazesoba.Storage.Tree.direct_leaf,
     ``Mazesoba.Storage.Tree.leaf_only, ``Mazesoba.Storage.Tree.walk_ok,
     ``Mazesoba.Storage.Tree.linked_slots, ``Mazesoba.Storage.Tree.leaf_split,
-    ``Mazesoba.Storage.Tree.leaf_merge, ``Mazesoba.Storage.Tree.index_walk,
+    ``Mazesoba.Storage.Tree.leaf_merge, ``Mazesoba.Storage.Tree.grow_leaves,
+    ``Mazesoba.Storage.Tree.Root.put_leaves, ``Mazesoba.Storage.Tree.internal_balance,
+    ``Mazesoba.Storage.Tree.leaf_balance, ``Mazesoba.Storage.Tree.repair_leaves,
+    ``Mazesoba.Storage.Tree.shrink_leaves, ``Mazesoba.Storage.Tree.Root.contract_leaves,
+    ``Mazesoba.Storage.Tree.Root.remove_leaves, ``Mazesoba.Storage.Fifo.splice_ok,
+    ``Mazesoba.Storage.Tree.ChainState.fresh_ok, ``Mazesoba.Storage.Tree.ChainState.insert_ok,
+    ``Mazesoba.Storage.Tree.ChainState.unlink_ok, ``Mazesoba.Storage.Tree.ChainState.common_first,
+    ``Mazesoba.Storage.Tree.ChainState.expanded, ``Mazesoba.Storage.Tree.ChainState.shrunk,
+    ``Mazesoba.Storage.Tree.Root.add_leaf, ``Mazesoba.Storage.Tree.Root.drop_leaf,
+    ``Mazesoba.Storage.Tree.plan_leaves, ``Mazesoba.Storage.Tree.blocks_ends,
+    ``Mazesoba.Storage.Tree.ChainState.endpoint_ok, ``Mazesoba.Storage.Tree.ChainState.visit_ok,
+    ``Mazesoba.Storage.Tree.Root.best_ok, ``Mazesoba.Storage.Tree.Root.visit_ok,
+    ``Mazesoba.Storage.Index.read_after,
     ``Mazesoba.Storage.Tree.extreme_ok, ``Mazesoba.Storage.Sparse.find_ok,
     ``Mazesoba.Storage.Sparse.put_ok, ``Mazesoba.Storage.Sparse.erase_ok,
     ``Mazesoba.Storage.Sparse.pop_ok, ``Mazesoba.Storage.Sparse.visit_ok,
@@ -282,6 +319,9 @@ run_cmd do
     ``Mazesoba.Storage.Arena.descent, ``Mazesoba.Storage.Arena.release_many,
     ``Mazesoba.Storage.Arena.State.clear_ok, ``Mazesoba.Storage.Arena.State.reserve_ok,
     ``Mazesoba.Storage.Arena.State.release_ok, ``Mazesoba.Storage.Arena.State.address,
+    ``Mazesoba.Storage.Tree.Root.leaf_bound, ``Mazesoba.Storage.Fifo.OK.target,
+    ``Mazesoba.Storage.Arena.assign_ok, ``Mazesoba.Storage.Arena.layout_ok,
+    ``Mazesoba.Storage.Arena.resolve_link, ``Mazesoba.Storage.Rep.node_layout,
     ``Mazesoba.Storage.Bitmap.summary, ``Mazesoba.Storage.Bitmap.alter_ok,
     ``Mazesoba.Storage.Bitmap.depth_bounds, ``Mazesoba.Storage.Bitmap.best_ok,
     ``Mazesoba.Storage.Bitmap.pop_ok, ``Mazesoba.Storage.Bitmap.visit_ok,

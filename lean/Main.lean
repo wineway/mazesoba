@@ -132,6 +132,10 @@ def checked (s : Session) (next : Book) (out : Storage.Impl s.policy s.cfg.price
     (ids : List Nat) : Except String Session := do
   unless out.arena.pool.size = out.nodeCount && out.arena.live.length = out.nodeCount do
     throw "storage arena size mismatch"
+  let layout := Storage.Arena.layout out.trees out.arena.live
+  unless layout.flatMap Storage.Arena.Placement.slots = out.arena.live &&
+      layout.all (fun a => a.leaves.map Prod.fst == a.tree.chain.names) do
+    throw "node placement mismatch"
   unless Storage.Impl.snapshot s.cfg out = some (capture s.cfg next) do
     throw "storage capture or queue walk mismatch"
   for side in [Side.buy, Side.sell] do

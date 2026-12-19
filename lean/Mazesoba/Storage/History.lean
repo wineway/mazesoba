@@ -1,4 +1,5 @@
 import Mazesoba.Storage.Ready
+import Mazesoba.Storage.Placement
 
 /-! Observational refinement for finite logs, including restarts across
 different indexes, search targets, prefetch schedules and dense windows. -/

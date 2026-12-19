@@ -130,6 +130,44 @@ def after (z : Index p w) (d : Side) (x : Row) :=
     (Dense.readNext p z.image d x z.cells).or
       (Rows.top d (if d = Side.buy then z.low.rows else z.high.rows))
 
+private def nextSparse (z : Index p w) (tree : Sparse p w) (d : Side) :
+    Option (Option Row) :=
+  match tree.best d with
+  | none => none
+  | some none => z.readBest d
+  | some (some row) => some (some row)
+
+private theorem next_sparse {tree : Sparse p w} (valid : z.OK) (fit : p.width ≤ sentinel)
+    (ok : tree.OK) (d : Side) :
+    z.nextSparse tree d = some ((Rows.top d tree.rows).or (z.best d)) := by
+  rw [nextSparse, Sparse.best_ok ok, read_best valid fit, best_ok valid fit]
+  cases Rows.top d tree.rows <;> rfl
+
+/-- A broken endpoint is a fault. Only a valid but empty range triggers
+a fallback to the next price range. -/
+def readAfter (z : Index p w) (d : Side) (x : Row) : Option (Option Row) :=
+  match p.zone x.key with
+  | .low => z.nextSparse z.low d
+  | .high => z.nextSparse z.high d
+  | .dense =>
+    match Dense.readNext p z.image d x z.cells with
+    | some row => some (some row)
+    | none => (if d = .buy then z.low else z.high).best d
+
+theorem read_after (valid : z.OK) (fit : p.width ≤ sentinel) (d : Side) (x : Row) :
+    z.readAfter d x = some (z.after d x) := by
+  rw [readAfter, after]
+  cases p.zone x.key with
+  | low => exact next_sparse valid fit valid.low d
+  | high => exact next_sparse valid fit valid.high d
+  | dense =>
+    cases Dense.readNext p z.image d x z.cells with
+    | some row => rfl
+    | none =>
+      cases d with
+      | buy => exact Sparse.best_ok valid.low _
+      | sell => exact Sparse.best_ok valid.high _
+
 def remove (z : Index p w) (x : Row) (endpoint : Option Side) : Option (Index p w) :=
   match p.zone x.key with
   | .low => (prune z.low x.key endpoint).map fun l => {z with low := l}
@@ -194,11 +232,11 @@ private theorem preceding_low (h : z.OK) (best : Rows.top .sell z.rows = some x)
 
 theorem pop_best (h : z.OK) (fit : p.width ≤ sentinel) (best : Rows.top d z.rows = some x) :
     ∃ out, z.remove x (some d) = some out ∧ out.OK ∧ out.rows = Rows.erase x.key z.rows ∧
-      out.after d x = Rows.top d out.rows := by
+      out.readAfter d x = some (Rows.top d out.rows) := by
   obtain ⟨out, eq, ok, edit, mid, low, high⟩ :=
     remove_ok (endpoint := some d) h (Rows.top_mem best) (by simp [best])
   refine ⟨out, eq, ok, edit, ?_⟩
-  rw [after]
+  rw [read_after ok fit, Option.some.injEq, after]
   cases zone : p.zone x.key with
   | dense =>
     have top := h.routed_top best
