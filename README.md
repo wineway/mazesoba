@@ -170,6 +170,7 @@ numbers. The core has no link-time dependency on a coroutine library, a log libr
 
 ## Verification and performance
 
+- [Order book index optimization plan](docs/index-optimization-plan.md)
 - [State transitions and proof goals for Lean](docs/semantics.md)
 - [Independent reference model](tests/reference.hpp), [randomized differential and replay tests](tests/differential.cpp), and [finite-state enumeration](tests/exhaustive.cpp)
 - [Benchmark methodology, results, and configuration guidance](docs/performance.md)
