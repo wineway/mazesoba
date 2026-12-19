@@ -11,6 +11,20 @@ the audit. Theorem checking itself uses the Lean kernel. -/
 #print axioms Mazesoba.restore_iff_valid
 #print axioms Mazesoba.Words.widths_agree
 #print axioms Mazesoba.checkpoint_history
+#print axioms Mazesoba.Storage.init_rep
+#print axioms Mazesoba.Storage.get_level_allocates
+#print axioms Mazesoba.Storage.observe_rep
+#print axioms Mazesoba.Storage.Id.lookup_equiv
+#print axioms Mazesoba.Storage.Node.lower_rank
+#print axioms Mazesoba.Storage.Index.pop_best
+#print axioms Mazesoba.Storage.concrete_ok
+#print axioms Mazesoba.Storage.exec_refines_step
+#print axioms Mazesoba.Storage.no_late_rejection
+#print axioms Mazesoba.Storage.restore_refines
+#print axioms Mazesoba.Storage.apply_ready
+#print axioms Mazesoba.Storage.ready_partition
+#print axioms Mazesoba.Storage.cross_policy_restart
+#print axioms Mazesoba.Storage.default_book
 
 -- Pin the public contracts as well as checking for the names below.
 section
@@ -47,6 +61,98 @@ example (pre : List Command) (blocks : List (List Command)) (wf : WF cfg s)
 
 end
 
+section
+open Mazesoba Mazesoba.Storage Mazesoba.Words
+
+variable {cfg : Config} {p q : Policy} {b : Impl p cfg.priceWidth} {s : Book}
+  {c : Command} {w : Width} {xs : List Command}
+
+example (ok : p.OK cfg) : Rep cfg (Impl.init p cfg.priceWidth) empty := init_rep ok
+
+example (r : Rep cfg b s) : Observes cfg b s := observe_rep r
+
+example (r : Rep cfg b s) (id : Nat) :
+    Impl.find cfg b id = some (s.find id) ∧ b.visit = some s ∧
+    Impl.snapshot cfg b = some (capture cfg s) :=
+  ⟨(observe_rep r).find id, (observe_rep r).visit, (observe_rep r).capture⟩
+
+example {n : Nat} {table : Id.Table} (ok : Id.OK p.ids n table) (id hash : Nat) :
+    Id.lookupWith p n table id hash = Id.lookupHash p.ids n table id hash :=
+  Id.lookup_equiv ok id hash
+
+example (t : Target) (bytes : Nat → Nat) (tag i : Nat) :
+    (Id.tagMask t bytes tag).testBit i = true ↔ i < 12 ∧ bytes i = tag :=
+  Id.tagMask_iff t bytes tag i
+
+example {keys : List Nat} {cap key : Nat} (fit : keys.length ≤ cap)
+    (sorted : Node.Sorted keys) (bounds : ∀ k ∈ keys, k < 2^w.bits)
+    (query : key < 2^w.bits) (stale : Nat → Nat) :
+    Node.lower p w cap key keys stale = Node.rank key keys :=
+  Node.lower_rank fit sorted bounds query p stale
+
+example {z : Sparse p w} {x : Row} (h : z.OK) (bound : x.key < 2^w.bits) :
+    ∃ out, z.put x = some out ∧ out.OK ∧ out.rows = Sparse.write x z.rows ∧
+      z.root.shape.nodes + (if z.root.shape.used = 2*p.kind.degree w then 2 else 0) ≤
+        out.root.shape.nodes := Sparse.put_ok h bound
+
+example {z : Index p w} {d : Side} {x : Row} (h : z.OK)
+    (fit : p.width ≤ sentinel) (best : Rows.top d z.rows = some x) :
+    ∃ out, z.remove x (some d) = some out ∧ out.OK ∧ out.rows = Rows.erase x.key z.rows ∧
+      out.after d x = Rows.top d out.rows := Index.pop_best h fit best
+
+example {key : Nat} (r : Rep cfg b s) (room : s.size < cfg.capacity)
+    (fits : key < 2^cfg.priceWidth.bits) (d : Side) :
+    let cap := p.capacity cfg.priceWidth cfg.capacity
+    ∃ a, getLevel cfg b d key = some a ∧ Created cfg b d key a ∧
+      let peak := a.index.nodes + (b.lane d.flip).index.nodes
+      b.nodeCount + b.upfront d key ≤ peak ∧ peak + 2 ≤ cap ∧
+      ∀ (pool : Pool) (live : List Nat), Pool.OK cap pool live → live.length = b.nodeCount →
+        ∀ k, k ≤ peak - b.nodeCount →
+          ∃ slots next, Arena.acquireMany cap k pool = some (slots, next) ∧
+            slots.length = k ∧ Pool.OK cap next (slots ++ live) ∧
+            ∀ slot ∈ slots, slot < cap ∧ slot < sentinel := get_level_allocates r room fits d
+
+example : Contract (concrete cfg p) (Rep cfg) retained := concrete_ok cfg p
+
+example (r : Rep cfg b s) (fits : Fits cfg c) :
+    ∃ out, exec cfg b c = ⟨(step cfg s c).trades, some (out, (step cfg s c).result)⟩ ∧
+      Rep cfg out (step cfg s c).book := exec_refines_step r fits
+
+example (r : Rep cfg b s) (fits : Fits cfg c) (sent : (exec cfg b c).trades ≠ []) :
+    ∃ out result, (exec cfg b c).answer = some (out, result) ∧ result.code = .accepted ∧
+      Rep cfg out (step cfg s c).book := no_late_rejection r fits sent
+
+example (r : Rep cfg b s) (snap : Snapshot) :
+    ∃ out, Storage.restore cfg b snap = some ((Mazesoba.restore cfg s snap).1, out) ∧
+      Rep cfg out (Mazesoba.restore cfg s snap).2 := restore_refines r snap
+
+example (batch : Batch) : prepare batch xs = xs.map hashOf := prepare_ok batch xs
+
+example (batch : Batch) (spans : List (List Command)) :
+    series cfg b batch spans = runExec cfg b spans.flatten := Storage.ready_partition cfg b batch spans
+
+example (r : Rep cfg b s) (valid : q.OK cfg) (a z : Batch)
+    (pre : List Command) (spans : List (List Command))
+    (fits : ∀ c ∈ pre ++ spans.flatten, Fits cfg c) :
+    let first := run cfg s pre
+    let last := run cfg first.1 spans.flatten
+    let joined := (last.1, first.2 ++ last.2)
+    ∃ src snap dst uninterrupted out,
+      applyReady cfg b a pre = ⟨first.2, some src⟩ ∧
+      Rep cfg src first.1 ∧ Impl.snapshot cfg src = some snap ∧
+      Storage.restore cfg (.init q cfg.priceWidth) snap = some (.none, dst) ∧
+      Rep cfg dst first.1 ∧
+      applyReady cfg src a spans.flatten = ⟨last.2, some uninterrupted⟩ ∧
+      series cfg dst z spans = ⟨last.2, some out⟩ ∧
+      Rep cfg uninterrupted last.1 ∧ Rep cfg out last.1 ∧
+      Observes cfg uninterrupted last.1 ∧ Observes cfg out last.1 ∧
+      resultCount joined.2 = (pre ++ spans.flatten).length ∧
+      (∀ obs, History cfg s (pre ++ spans.flatten) obs ↔ joined = obs) ∧
+      joined = wRun (encodeBook cfg s) ((pre ++ spans.flatten).map (encodeCommand cfg)) :=
+  cross_policy_restart r valid a z pre spans fits
+
+end
+
 open Lean
 
 run_cmd do
@@ -66,7 +172,81 @@ run_cmd do
     ``Mazesoba.Words.sweep_safe, ``Mazesoba.Words.capture_count_fits,
     ``Mazesoba.Words.remaining_le, ``Mazesoba.Words.decode_run, ``Mazesoba.Words.encoded_run,
     ``Mazesoba.Words.widths_agree, ``Mazesoba.Words.cross_width_restore,
-    ``Mazesoba.checkpoint_history]
+    ``Mazesoba.checkpoint_history,
+    ``Mazesoba.Storage.Pool.clear_ok, ``Mazesoba.Storage.Pool.OK.live_iff,
+    ``Mazesoba.Storage.Pool.OK.safe, ``Mazesoba.Storage.Pool.acquire_ok,
+    ``Mazesoba.Storage.Pool.release_ok, ``Mazesoba.Storage.Chain.walk,
+    ``Mazesoba.Storage.Chain.walk_reverse, ``Mazesoba.Storage.Chain.splice,
+    ``Mazesoba.Storage.Chain.splice_back, ``Mazesoba.Storage.Chain.unlink,
+    ``Mazesoba.Storage.Chain.free_stack, ``Mazesoba.Storage.Ring.pos_mask,
+    ``Mazesoba.Storage.Ring.rank_mask, ``Mazesoba.Storage.IdPolicy.sizes,
+    ``Mazesoba.Storage.IdPolicy.saved_home, ``Mazesoba.Storage.IdPolicy.grouped_home,
+    ``Mazesoba.Storage.Id.lookup_ok, ``Mazesoba.Storage.Id.Linear.erase_ok,
+    ``Mazesoba.Storage.Id.erase_ok, ``Mazesoba.Storage.Id.counter_insert,
+    ``Mazesoba.Storage.Id.counter_erase, ``Mazesoba.Storage.Id.counter_bound,
+    ``Mazesoba.Storage.Id.saved_vacancy, ``Mazesoba.Storage.Id.maker_ok,
+    ``Mazesoba.Storage.Id.three_bytes, ``Mazesoba.Storage.Id.hint_erase,
+    ``Mazesoba.Storage.Id.hint_new, ``Mazesoba.Storage.Id.slot_probe,
+    ``Mazesoba.Storage.Id.mask_equivalence, ``Mazesoba.Storage.Id.tagMask_iff,
+    ``Mazesoba.Storage.Id.counters_inert, ``Mazesoba.Storage.Id.clear_first,
+    ``Mazesoba.Storage.Id.active_lane, ``Mazesoba.Storage.Id.free_equiv,
+    ``Mazesoba.Storage.Id.probe_equiv, ``Mazesoba.Storage.Id.lookup_equiv,
+    ``Mazesoba.Storage.Id.maker_equiv, ``Mazesoba.Storage.Node.scalar_rank,
+    ``Mazesoba.Storage.Node.load_safe, ``Mazesoba.Storage.Node.avx512_rank,
+    ``Mazesoba.Storage.Node.sign_flip, ``Mazesoba.Storage.Node.packed_injective,
+    ``Mazesoba.Storage.Node.avx2_rank, ``Mazesoba.Storage.Node.neon_rank,
+    ``Mazesoba.Storage.Node.lex_price, ``Mazesoba.Storage.Node.split_rank,
+    ``Mazesoba.Storage.Node.lower_rank, ``Mazesoba.Storage.Node.interval_fits,
+    ``Mazesoba.Storage.Node.shift_correct, ``Mazesoba.Storage.Node.paired_shift,
+    ``Mazesoba.Storage.Node.split_shift, ``Mazesoba.Storage.Node.insert_ok,
+    ``Mazesoba.Storage.Node.erase_ok, ``Mazesoba.Storage.Kind.geometry,
+    ``Mazesoba.Storage.Tree.expand_ok, ``Mazesoba.Storage.Tree.balance_ok,
+    ``Mazesoba.Storage.Tree.Root.prepare_ok, ``Mazesoba.Storage.Tree.Root.put_ok,
+    ``Mazesoba.Storage.Tree.Root.contract_ok, ``Mazesoba.Storage.Tree.Root.remove_ok,
+    ``Mazesoba.Storage.Tree.guide_boundary, ``Mazesoba.Storage.Tree.route_guides,
+    ``Mazesoba.Storage.Tree.locate_rank, ``Mazesoba.Storage.Tree.internal_split,
+    ``Mazesoba.Storage.Tree.payload_cut, ``Mazesoba.Storage.Tree.leaf_median,
+    ``Mazesoba.Storage.Tree.predecessor_replace, ``Mazesoba.Storage.Tree.rotate_right,
+    ``Mazesoba.Storage.Tree.rotate_left, ``Mazesoba.Storage.Tree.direct_leaf,
+    ``Mazesoba.Storage.Tree.leaf_only, ``Mazesoba.Storage.Tree.walk_ok,
+    ``Mazesoba.Storage.Tree.linked_slots, ``Mazesoba.Storage.Tree.leaf_split,
+    ``Mazesoba.Storage.Tree.leaf_merge, ``Mazesoba.Storage.Tree.index_walk,
+    ``Mazesoba.Storage.Tree.extreme_ok, ``Mazesoba.Storage.Sparse.find_ok,
+    ``Mazesoba.Storage.Sparse.put_ok, ``Mazesoba.Storage.Sparse.erase_ok,
+    ``Mazesoba.Storage.Sparse.pop_ok, ``Mazesoba.Storage.Sparse.visit_ok,
+    ``Mazesoba.Storage.Sparse.best_ok, ``Mazesoba.Storage.Arena.spare,
+    ``Mazesoba.Storage.Arena.addressable, ``Mazesoba.Storage.Arena.root_split,
+    ``Mazesoba.Storage.Arena.descent, ``Mazesoba.Storage.Arena.release_many,
+    ``Mazesoba.Storage.Bitmap.summary, ``Mazesoba.Storage.Bitmap.alter_ok,
+    ``Mazesoba.Storage.Bitmap.depth_bounds, ``Mazesoba.Storage.Bitmap.best_ok,
+    ``Mazesoba.Storage.Bitmap.pop_ok, ``Mazesoba.Storage.Bitmap.visit_ok,
+    ``Mazesoba.Storage.dense_safe, ``Mazesoba.Storage.dense_sub,
+    ``Mazesoba.Storage.Dense.insert_bit, ``Mazesoba.Storage.Dense.erase_bit,
+    ``Mazesoba.Storage.Index.tree_only, ``Mazesoba.Storage.Index.read_best,
+    ``Mazesoba.Storage.Index.visit_ok, ``Mazesoba.Storage.Index.put_ok,
+    ``Mazesoba.Storage.Index.remove_ok, ``Mazesoba.Storage.Index.pop_best,
+    ``Mazesoba.Storage.Index.forest, ``Mazesoba.Storage.Rep.shared_cell,
+    ``Mazesoba.Storage.Rep.no_dangling, ``Mazesoba.Storage.Rep.level_safe,
+    ``Mazesoba.Storage.Rep.queue_unique, ``Mazesoba.Storage.Rep.levels_le,
+    ``Mazesoba.Storage.View.queues, ``Mazesoba.Storage.read_queue, ``Mazesoba.Storage.init_rep,
+    ``Mazesoba.Storage.observe_rep, ``Mazesoba.Storage.get_level_ok,
+    ``Mazesoba.Storage.get_level_allocates, ``Mazesoba.Storage.Item.link_fifo,
+    ``Mazesoba.Storage.rest_ok, ``Mazesoba.Storage.trim_charge, ``Mazesoba.Storage.remove_ok,
+    ``Mazesoba.Storage.apply_cancel, ``Mazesoba.Storage.maker_removed,
+    ``Mazesoba.Storage.head_reduced, ``Mazesoba.Storage.loop_ok, ``Mazesoba.Storage.concrete_ok,
+    ``Mazesoba.Storage.residual_addr, ``Mazesoba.Storage.finish_ok, ``Mazesoba.Storage.execute_ok,
+    ``Mazesoba.Storage.exec_refines_step, ``Mazesoba.Storage.exec_legal,
+    ``Mazesoba.Storage.no_late_rejection, ``Mazesoba.Storage.previous_ok,
+    ``Mazesoba.Storage.spread_ok, ``Mazesoba.Storage.load_entries_ok,
+    ``Mazesoba.Storage.restore_refines, ``Mazesoba.Storage.restore_unchanged,
+    ``Mazesoba.Storage.migrate, ``Mazesoba.Storage.mix_pack, ``Mazesoba.Storage.hash_lane,
+    ``Mazesoba.Storage.prepare_ok, ``Mazesoba.Storage.tail_invalid, ``Mazesoba.Storage.Buffers.swap,
+    ``Mazesoba.Storage.block_ok, ``Mazesoba.Storage.blocks_ok, ``Mazesoba.Storage.plan_ok,
+    ``Mazesoba.Storage.prefetch_safe, ``Mazesoba.Storage.dispatch_direct,
+    ``Mazesoba.Storage.apply_ready, ``Mazesoba.Storage.exec_append,
+    ``Mazesoba.Storage.ready_partition, ``Mazesoba.Storage.run_refines,
+    ``Mazesoba.Storage.ready_refines, ``Mazesoba.Storage.every_prefix,
+    ``Mazesoba.Storage.cross_policy_restart, ``Mazesoba.Storage.default_book]
   let env ← getEnv
   for file in ← System.FilePath.walkDir "Mazesoba" do
     if file.extension != some "lean" then continue
