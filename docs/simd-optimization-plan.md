@@ -4,6 +4,11 @@
 The [existing index policies](index-optimization-plan.md) and defaults remain
 unchanged. Evaluate each change independently before combining it with another.
 
+The [tree research review](simd-tree-research.md) adds experiments on
+AVX2 packing, masked shifts, node capacity and 128-bit differences. Keep
+search and movement independently selectable in experiments. The combined
+path improves sparse churn and regresses on some sweeps and small books.
+
 The measurements below come from isolated prototypes based on
 [7158bae](https://github.com/wineway/mazesoba/tree/7158bae67fcc62963aef7819df7acc5b13f81371).
 They compare complete commands on an Intel Core i7-11700T using GCC 15.2
@@ -73,6 +78,12 @@ On the [small public traces](index-performance.md#public-order-lifetimes),
 full-node scans reduced throughput by 10.9% for ALLT and 14.8% for UDOW.
 Measure a scalar cutoff on small nodes. Keep scalar search available for
 small books. Native ARM measurements are still pending.
+
+Follow up with the [paired search and shift trials](simd-tree-research.md#isolate-search-from-shifts).
+First compare stop-bit search with clipped rank and packed AVX2 masks.
+Then evaluate moving each price with its level slot under a shared mask.
+Keep an independent control for endpoint deletion. Require the same live
+sequence before reusing the implementation in either tree.
 
 ## P0-2. Remove a known maker
 
