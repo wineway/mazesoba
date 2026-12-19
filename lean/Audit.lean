@@ -145,6 +145,13 @@ example {key : Nat} (r : Rep cfg b s) (room : s.size < cfg.capacity)
             slots.length = k ∧ Pool.OK cap next (slots ++ live) ∧
             ∀ slot ∈ slots, slot < cap ∧ slot < sentinel := get_level_allocates r room fits d
 
+example (r : Rep cfg b s) :
+    b.arena.pool.size = b.nodeCount ∧
+    ∀ i ∈ b.arena.live, b.arena.pool.live i ∧
+      i < p.capacity cfg.priceWidth cfg.capacity ∧ i < sentinel :=
+  ⟨r.arena.size, fun _ live => Arena.State.address r.arena
+    (Arena.addressable p _ r.cfgOK.2.2.2) live⟩
+
 example : Contract (concrete cfg p) (Rep cfg) retained := concrete_ok cfg p
 
 example (r : Rep cfg b s) (fits : Fits cfg c) :
@@ -263,6 +270,8 @@ run_cmd do
     ``Mazesoba.Storage.Sparse.best_ok, ``Mazesoba.Storage.Arena.spare,
     ``Mazesoba.Storage.Arena.addressable, ``Mazesoba.Storage.Arena.root_split,
     ``Mazesoba.Storage.Arena.descent, ``Mazesoba.Storage.Arena.release_many,
+    ``Mazesoba.Storage.Arena.State.clear_ok, ``Mazesoba.Storage.Arena.State.reserve_ok,
+    ``Mazesoba.Storage.Arena.State.release_ok, ``Mazesoba.Storage.Arena.State.address,
     ``Mazesoba.Storage.Bitmap.summary, ``Mazesoba.Storage.Bitmap.alter_ok,
     ``Mazesoba.Storage.Bitmap.depth_bounds, ``Mazesoba.Storage.Bitmap.best_ok,
     ``Mazesoba.Storage.Bitmap.pop_ok, ``Mazesoba.Storage.Bitmap.visit_ok,

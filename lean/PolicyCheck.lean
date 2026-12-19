@@ -52,7 +52,8 @@ def testCase (cfg : Config) (p : Policy) (batch : Batch) : Test Unit := do
   let some out := actual.answer | throw "policy execution fault"
   unless expected.1 = empty && actual.events = expected.2 &&
       Impl.snapshot cfg out = some (capture cfg expected.1) do throw "policy trace mismatch"
-  unless out.orders.size == 0 && out.levels.size == 0 && out.ids.isEmpty && out.nodeCount == 0 do
+  unless out.orders.size == 0 && out.levels.size == 0 && out.ids.isEmpty &&
+      out.nodeCount == 0 && out.arena.pool.size == 0 do
     throw "unreleased resources"
   if p.ids ≠ .linear then
     for g in [:p.ids.groups cfg.capacity] do
@@ -120,6 +121,8 @@ def faults : Test Unit := do
   let consumed := exec cfg broken (order 1 .buy 10 1)
   unless consumed.answer.isNone && consumed.trades = [⟨0, 1, ⟨10⟩, ⟨1⟩⟩] do
     throw "missing maker did not preserve the emitted prefix"
+  let brokenPool := {live with arena := {live.arena with pool := .clear}}
+  unless (exec cfg brokenPool (.cancel 0)).answer.isNone do throw "invalid node release"
   let noHead := {live with ask := {live.ask with links := {}}}
   unless (exec cfg noHead (order 1 .buy 10 1)).answer.isNone do throw "missing queue head"
   let queue := live.ask.links.get 0

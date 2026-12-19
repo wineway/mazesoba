@@ -126,15 +126,16 @@ def bitmapStep (width : Nat) (xs : List Nat) (fields : List String) : Check (Lis
 
 inductive Fixture where
   | start
-  | tree (p : Policy) (w : Width) (z : Sparse p w) (deep splitHit : Bool)
+  | tree (p : Policy) (w : Width) (z : Sparse p w) (cap : Nat) (arena : Arena.State)
+      (deep splitHit : Bool)
   | ids (p : Policy) (n : Nat) (xs : Id.Table) (stored : Id.Fields)
   | bits (width : Nat) (xs : List Nat)
 
 def finishCase (state : Fixture) : Check Unit := do
   match state with
   | .start => return
-  | .tree _ _ z deep splitHit =>
-    unless deep && splitHit && z.rows.isEmpty && z.root.nodes == 0 do
+  | .tree _ _ z _ arena deep splitHit =>
+    unless deep && splitHit && z.rows.isEmpty && z.root.nodes == 0 && arena.pool.size == 0 do
       throw "missing multilevel tree, hit split or root contraction"
   | .ids _ _ xs _ => unless xs.isEmpty do throw "live IDs at end of case"
   | .bits _ xs => unless xs.isEmpty do throw "occupied bits at end of case"
@@ -152,8 +153,9 @@ def advance (state : Fixture) (tokens : List String) : Check Fixture := do
       | "btree" => pure Kind.btree
       | _ => throw "invalid tree kind"
     let p : Policy := {kind := k, search := .avx512, masked := true, split := true}
-    unless p.capacity w (← number entries) = (← number capacity) do throw "arena capacity mismatch"
-    return .tree p w (.blank p w) false false
+    let cap ← number capacity
+    unless p.capacity w (← number entries) = cap do throw "arena capacity mismatch"
+    return .tree p w (.blank p w) cap {} false false
   | ["D", table, capacity] =>
     finishCase state
     let ids ← match table with
@@ -167,9 +169,13 @@ def advance (state : Fixture) (tokens : List String) : Check Fixture := do
   | _ =>
     match state with
     | .start => throw "missing structure header"
-    | .tree p w z deep hit =>
+    | .tree p w z cap arena deep hit =>
       let out ← treeStep z tokens
-      return .tree p w out (deep || out.root.height ≥ 2)
+      let grows := tokens.head? == some "H" || tokens.head? == some "I"
+      let some next := (if grows then arena.reserve cap out.root.nodes
+          else arena.release out.root.nodes) | throw "tree allocation fault"
+      unless next.pool.size = out.root.nodes do throw "node pool count mismatch"
+      return .tree p w out cap next (deep || out.root.height ≥ 2)
         (hit || (tokens.head? == some "H" && z.root.nodes < out.root.nodes))
     | .ids p n xs stored =>
       let (out, next) ← idStep p n xs stored tokens

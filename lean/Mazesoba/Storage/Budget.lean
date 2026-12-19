@@ -53,8 +53,6 @@ namespace Index
 
 variable {z out : Index p w}
 
-def nodes (z : Index p w) := Arena.used z.trees
-
 def upfront (z : Index p w) (key : Nat) :=
   match p.zone key with
   | .low => z.low.upfront
@@ -114,9 +112,6 @@ theorem decrease {endpoint : Option Side} (h : z.OK) (live : x ∈ z.rows)
     rw [zone] at done
     cases done
     exact Nat.le_refl _
-
-theorem paired (a b : Index p w) : Arena.used (a.trees ++ b.trees) = a.nodes + b.nodes := by
-  cases h : p.hybrid <;> simp [nodes, trees, Arena.used, h, Nat.add_assoc]
 
 end Index
 end Mazesoba.Storage

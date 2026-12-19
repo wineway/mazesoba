@@ -58,7 +58,9 @@ def remove (cfg : Config) (b : Impl p cfg.priceWidth) (d : Side) (x : Item)
     | some ids, some fields, some orders, some level =>
       let lane : Lane p cfg.priceWidth :=
     ⟨remaining, level.index, level.top, (b.lane d).links.unlink row.slot x.slot⟩
-      Impl.checked cfg (Impl.combine d lane (b.lane d.flip) orders level.pool ids fields)
+      let target := level.index.nodes + (b.lane d.flip).index.nodes
+      (b.arena.release target).bind fun arena =>
+        Impl.checked cfg (Impl.combine d lane (b.lane d.flip) orders level.pool ids fields arena)
     | _, _, _, _ => none
   | _ => none
 
@@ -77,7 +79,11 @@ theorem remove_ok (r : Rep cfg b s) (live : x ∈ (b.lane d).items)
   let remaining := (b.lane d).items.erase x
   let lane : Lane p cfg.priceWidth :=
     ⟨remaining, level.index, level.top, (b.lane d).links.unlink row.slot x.slot⟩
-  let out := Impl.combine d lane (b.lane d.flip) os level.pool ids fields
+  have bound : level.index.nodes + (b.lane d.flip).index.nodes ≤ b.nodeCount := by
+    rw [node_count b d]
+    exact Nat.add_le_add_right (trim_charge r lev _ trimEq) _
+  obtain ⟨arena, released, funded, _⟩ := Arena.State.release_ok r.arena bound
+  let out := Impl.combine d lane (b.lane d.flip) os level.pool ids fields arena
   have own : View d lane (eraseId x.order.id (s.side d)) := by
     refine ⟨detach r live, trimmed.valid, ?_, trimmed.cache,
       fun y hy => unlink_links r live lev key y (trimmed.subset hy)⟩
@@ -87,7 +93,7 @@ theorem remove_ok (r : Rep cfg b s) (live : x ∈ (b.lane d).items)
   have rep : Rep cfg out (s.erase x.order.id) := by
     rw [← map_erase (r.orders d).unique both, Impl.items, List.erase_append_left _ live] at orders
     refine assemble r.policy (erase_wf r.wf _) (by rw [erase_side]; exact own)
-      (by rw [erase_side, no_other r live]; exact r.lane _) orders trimmed.pool idOK maintained ?_
+      (by rw [erase_side, no_other r live]; exact r.lane _) orders trimmed.pool idOK funded maintained ?_
     have eq := (((List.perm_cons_erase mem).symm.map Id.Cell.data).trans (r.table d)).trans
       ((List.perm_cons_erase both).map Item.binding)
     rw [List.map_cons, List.map_cons, link] at eq
@@ -96,7 +102,7 @@ theorem remove_ok (r : Rep cfg b s) (live : x ∈ (b.lane d).items)
     exact perm.trans rest
   refine ⟨out, ?_, rep, ?_⟩
   · simp only [remove, link, mem, ne_eq, not_true_eq_false, or_self, if_false,
-      found, erase, write, release, trimEq]
+      found, erase, write, release, trimEq, released, Option.some_bind]
     exact rep.checked
   · intro grouped
     have same : out.ids = ids := by unfold out; cases d <;> rfl

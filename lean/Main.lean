@@ -130,6 +130,8 @@ def beginCase (cfg : Config) (restoring : Bool) : Session :=
 
 def checked (s : Session) (next : Book) (out : Storage.Impl s.policy s.cfg.priceWidth)
     (ids : List Nat) : Except String Session := do
+  unless out.arena.pool.size = out.nodeCount && out.arena.live.length = out.nodeCount do
+    throw "storage arena size mismatch"
   unless Storage.Impl.snapshot s.cfg out = some (capture s.cfg next) do
     throw "storage capture or queue walk mismatch"
   for side in [Side.buy, Side.sell] do

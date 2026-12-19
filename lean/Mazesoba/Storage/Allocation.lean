@@ -37,15 +37,6 @@ theorem creation_charge (r : Rep cfg b s) (fits : key < 2^cfg.priceWidth.bits)
         obtain ⟨idx, put, rfl⟩ := Option.map_eq_some.mp done
         exact Index.increase (r.lane d).index fits put
 
-def Impl.nodeCount {w : Width} (b : Impl p w) := Arena.used b.trees
-
-theorem node_count (b : Impl p cfg.priceWidth) (d : Side) :
-    b.nodeCount = (b.lane d).index.nodes + (b.lane d.flip).index.nodes := by
-  rw [Impl.nodeCount, Impl.trees, Index.paired]
-  cases d
-  · rfl
-  · exact Nat.add_comm ..
-
 /-- Descent allocates monotonically, so this covers every intermediate
 acquisition, including both root allocations and splits on a price hit.
 The argument ranges over all possible live slot assignments. -/
@@ -74,45 +65,4 @@ theorem get_level_allocates (r : Rep cfg b s) (room : s.size < cfg.capacity)
     refine ⟨slots, next, alloc, length, post, fun slot mem => ?_⟩
     exact post.safe (Arena.addressable p _ r.cfgOK.2.2.2) (List.mem_append_left _ mem)
 
-namespace Arena
-
-def releaseMany (heap : Pool) : List Nat → Option Pool
-  | [] => some heap
-  | i :: is => (heap.release i).bind fun next => releaseMany next is
-
-/-- The free stack may receive any distinct slots removed by merges and
-root contraction. Reacquiring them in reverse restores the original pool. -/
-theorem release_many {n : Nat} {pool : Pool} {gone left : List Nat}
-    (ok : Pool.OK n pool (gone ++ left)) :
-    ∃ next, releaseMany pool gone = some next ∧ Pool.OK n next left ∧
-      acquireMany n gone.length next = some (gone.reverse, pool) := by
-  induction gone generalizing pool with
-  | nil => exact ⟨pool, rfl, ok, rfl⟩
-  | cons i is ih =>
-    rw [List.cons_append] at ok
-    obtain ⟨p', drop, valid, take⟩ := Pool.release_ok ok List.mem_cons_self
-    rw [List.erase_cons_head] at valid
-    obtain ⟨next, more, post, undo⟩ := ih valid
-    have last (k : Nat) (fromHeap : Pool) (xs : List Nat)
-        (he : acquireMany n k fromHeap = some (xs, p')) :
-        acquireMany n (k+1) fromHeap = some (xs ++ [i], pool) := by
-      induction k generalizing fromHeap xs with
-      | zero =>
-        rw [acquireMany] at he
-        cases he
-        simp [acquireMany, take]
-      | succ k rec =>
-        rw [acquireMany] at he ⊢
-        cases first : fromHeap.acquire n with
-        | none => rw [first] at he; contradiction
-        | some pair =>
-          obtain ⟨j, tail⟩ := pair
-          rw [first] at he
-          obtain ⟨⟨ys, after⟩, step, eq⟩ := Option.map_eq_some.mp he
-          cases eq
-          simp [rec _ _ step]
-    exact ⟨next, by simp [releaseMany, drop, more], post,
-      by rw [List.reverse_cons]; exact last _ _ _ undo⟩
-
-end Arena
 end Mazesoba.Storage

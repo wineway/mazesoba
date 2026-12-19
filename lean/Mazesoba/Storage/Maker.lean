@@ -76,7 +76,7 @@ def reduceHead (b : Impl p w) (d : Side) (x : Item) (q : Nat) : Option (Impl p w
   if a.items.head? ≠ some x then none else
   let y : Item := { x with order := {x.order with qty := ⟨q⟩} }
   let front := {a with items := y :: a.items.tail}
-  some (Impl.combine d front (b.lane d.flip) b.orders b.levels b.ids b.fields)
+  some (Impl.combine d front (b.lane d.flip) b.orders b.levels b.ids b.fields b.arena)
 
 theorem head_reduced (r : Rep cfg b s) (head : s.side d = m :: ms)
     (live : (b.lane d).items.head? = some x) (order : x.order = m)
@@ -90,7 +90,7 @@ theorem head_reduced (r : Rep cfg b s) (head : s.side d = m :: ms)
   rw [items, head, List.map_cons, List.cons.injEq] at decoded
   let y : Item := { x with order := {x.order with qty := ⟨q⟩} }
   let a := {b.lane d with items := y :: xs}
-  let out := Impl.combine d a (b.lane d.flip) b.orders b.levels b.ids b.fields
+  let out := Impl.combine d a (b.lane d.flip) b.orders b.levels b.ids b.fields b.arena
   have wf : WF cfg (orient d ({m with qty := ⟨q⟩} :: ms) (s.side d.flip)) := by
     have old := (r.wf.sides d).flip
     rw [head] at old
@@ -103,7 +103,7 @@ theorem head_reduced (r : Rep cfg b s) (head : s.side d = m :: ms)
   refine ⟨out, ?_, ?_, ?_⟩
   · simp [reduceHead, live, items, out, a, y, Impl.combine]
   · refine assemble r.policy wf ?_ (by rw [opp_side]; exact r.lane d.flip)
-      slots (r.levels d) r.ids r.fields indexed
+      slots (r.levels d) r.ids (by rw [← node_count b d]; exact r.arena) r.fields indexed
     rw [own_side]
     refine ⟨?_, v.index, ?_, v.cache, ?_⟩
     · simp [a, y, order, decoded.2]

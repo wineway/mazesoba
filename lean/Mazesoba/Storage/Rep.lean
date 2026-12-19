@@ -1,5 +1,6 @@
 import Mazesoba.Storage.IdState
 import Mazesoba.Storage.Fifo
+import Mazesoba.Storage.NodePool
 import Mazesoba.Storage.PriceEdit
 import Mazesoba.Proofs.Milestone
 
@@ -43,6 +44,7 @@ structure Impl (p : Policy) (w : Width) where
   levels : Pool
   ids : Id.Table
   fields : Id.Fields
+  arena : Arena.State
   deriving Repr
 
 variable {p : Policy} {w : Width} {cfg : Config} {s : Book} {d : Side} {xs : List Order}
@@ -55,10 +57,10 @@ def lane (b : Impl p w) : Side → Lane p w
   | .sell => b.ask
 
 def combine (d : Side) (a other : Lane p w) (orders levels : Pool) (ids : Id.Table)
-    (fields : Id.Fields) : Impl p w :=
+    (fields : Id.Fields) (arena : Arena.State) : Impl p w :=
   match d with
-  | .buy => ⟨a, other, orders, levels, ids, fields⟩
-  | .sell => ⟨other, a, orders, levels, ids, fields⟩
+  | .buy => ⟨a, other, orders, levels, ids, fields, arena⟩
+  | .sell => ⟨other, a, orders, levels, ids, fields, arena⟩
 
 def items (b : Impl p w) (d : Side) := (b.lane d).items ++ (b.lane d.flip).items
 def rows (b : Impl p w) (d : Side) := (b.lane d).index.rows ++ (b.lane d.flip).index.rows
@@ -69,15 +71,24 @@ def checked (cfg : Config) (b : Impl p cfg.priceWidth) :=
 
 def init (p : Policy) (w : Width) : Impl p w :=
   let side : Lane p w := ⟨[], .blank p w, none, {}⟩
-  ⟨side, side, .clear, .clear, [], .clear⟩
+  ⟨side, side, .clear, .clear, [], .clear, {}⟩
 
 @[simp] theorem lane_combine (d : Side) (a c : Lane p w) (os ls : Pool) (ids : Id.Table)
-    (fields : Id.Fields) : (combine d a c os ls ids fields).lane d = a := by cases d <;> rfl
+    (fields : Id.Fields) (arena : Arena.State) : (combine d a c os ls ids fields arena).lane d = a := by cases d <;> rfl
 
 @[simp] theorem other_combine (d : Side) (a c : Lane p w) (os ls : Pool) (ids : Id.Table)
-    (fields : Id.Fields) : (combine d a c os ls ids fields).lane d.flip = c := by cases d <;> rfl
+    (fields : Id.Fields) (arena : Arena.State) : (combine d a c os ls ids fields arena).lane d.flip = c := by cases d <;> rfl
 
 end Impl
+
+def Impl.nodeCount (b : Impl p w) := Arena.used b.trees
+
+theorem node_count (b : Impl p cfg.priceWidth) (d : Side) :
+    b.nodeCount = (b.lane d).index.nodes + (b.lane d.flip).index.nodes := by
+  rw [Impl.nodeCount, Impl.trees, Index.paired]
+  cases d
+  · rfl
+  · exact Nat.add_comm ..
 
 /-- The order table is a bijection by the two pool and ID uniqueness
 conditions. Each level has a queue, and no queue lacks a level. -/
@@ -88,6 +99,7 @@ structure Rep (cfg : Config) {p : Policy} (b : Impl p cfg.priceWidth) (s : Book)
   orders : ∀ d, Pool.OK cfg.capacity b.orders ((b.items d).map Item.slot)
   levels : ∀ d, Pool.OK cfg.capacity b.levels ((b.rows d).map Row.slot)
   ids : Id.OK p.ids cfg.capacity b.ids
+  arena : Arena.State.OK (p.capacity cfg.priceWidth cfg.capacity) b.arena b.nodeCount
   fields : Id.Fields.Coherent p.ids cfg.capacity b.ids b.fields
   table : ∀ d, (b.ids.map Id.Cell.data).Perm ((b.items d).map Item.binding)
 
@@ -98,18 +110,25 @@ structure Rep (cfg : Config) {p : Policy} (b : Impl p cfg.priceWidth) (s : Book)
     (orient d xs ys).side d.flip = ys := by cases d <;> rfl
 
 theorem assemble {a c : Lane p cfg.priceWidth} {os ls : Pool} {ids : Id.Table}
-    {fields : Id.Fields}
+    {fields : Id.Fields} {arena : Arena.State}
     (policy : p.OK cfg) (wf : WF cfg s)
     (front : View d a (s.side d)) (back : View d.flip c (s.side d.flip))
     (orders : Pool.OK cfg.capacity os ((a.items ++ c.items).map Item.slot))
     (levels : Pool.OK cfg.capacity ls ((a.index.rows ++ c.index.rows).map Row.slot))
     (index : Id.OK p.ids cfg.capacity ids)
+    (funded : Arena.State.OK (p.capacity cfg.priceWidth cfg.capacity) arena
+      (a.index.nodes + c.index.nodes))
     (maintained : Id.Fields.Coherent p.ids cfg.capacity ids fields)
     (table : (ids.map Id.Cell.data).Perm ((a.items ++ c.items).map Item.binding)) :
-    Rep cfg (Impl.combine d a c os ls ids fields) s := by
+    Rep cfg (Impl.combine d a c os ls ids fields arena) s := by
   have ro := orders.perm (List.perm_append_comm.map Item.slot)
   have rl := levels.perm (List.perm_append_comm.map Row.slot)
   have rt := table.trans (List.perm_append_comm.map Item.binding)
+  have funded' : Arena.State.OK (p.capacity cfg.priceWidth cfg.capacity)
+      (Impl.combine d a c os ls ids fields arena).arena
+      (Impl.combine d a c os ls ids fields arena).nodeCount := by
+    rw [node_count _ d, Impl.lane_combine, Impl.other_combine]
+    cases d <;> exact funded
   cases d <;> constructor
   all_goals first | assumption | (intro e; cases e <;> assumption)
 
@@ -124,6 +143,12 @@ theorem init_rep (policy : p.OK cfg) : Rep cfg (Impl.init p cfg.priceWidth) empt
   · intro d
     cases d <;> exact Pool.clear_ok _
   · exact Id.OK.empty ..
+  · have empty : (Impl.init p cfg.priceWidth).nodeCount = 0 := by
+      cases h : p.hybrid <;>
+        simp [Impl.nodeCount, Impl.trees, Impl.init, Index.blank, Index.trees, h, Arena.used,
+          Sparse.blank, Tree.Root.blank, Tree.Root.nodes, Tree.Root.size, Tree.span_leaf]
+    rw [empty]
+    exact Arena.State.clear_ok _
   · exact Id.Fields.clear_ok ..
   · intro d
     cases d <;> exact .refl _

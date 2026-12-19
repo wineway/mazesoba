@@ -123,9 +123,11 @@ def rest (cfg : Config) (b : Impl p cfg.priceWidth) (d : Side) (o : Order) (addr
       let lane : Lane p cfg.priceWidth :=
         ⟨Item.link d ⟨slot, o⟩ (b.lane d).items, level.index, level.top,
           (b.lane d).links.push b.levels level.slot slot⟩
-      (Id.Fields.reserve p.ids cfg.capacity b.fields ⟨addr, o.id, slot⟩).bind fun fields =>
-        Impl.checked cfg (Impl.combine d lane (b.lane d.flip) orders level.pool
-          (Id.insert b.ids addr o.id slot) fields)
+      let target := level.index.nodes + (b.lane d.flip).index.nodes
+      (b.arena.reserve (p.capacity cfg.priceWidth cfg.capacity) target).bind fun arena =>
+        (Id.Fields.reserve p.ids cfg.capacity b.fields ⟨addr, o.id, slot⟩).bind fun fields =>
+          Impl.checked cfg (Impl.combine d lane (b.lane d.flip) orders level.pool
+            (Id.insert b.ids addr o.id slot) fields arena)
 
 theorem rest_ok (r : Rep cfg b s) (clear : ∀ y ∈ s.side d.flip, before d o.price y.price = false)
     (valid : o.Valid cfg) (fresh : o.id ∉ s.ids) (room : s.size < cfg.capacity)
@@ -137,7 +139,9 @@ theorem rest_ok (r : Rep cfg b s) (clear : ∀ y ∈ s.side d.flip, before d o.p
     fun mem => fresh ((ids_sides ..).mp mem)
   have cap := size_sides s d
   have good := good_enqueue (r.wf.sides d) valid ids (by omega) clear
-  obtain ⟨level, create, ok, _⟩ := get_level_allocates r room valid.1.2.1 d
+  obtain ⟨level, create, ok, low, high, _⟩ := get_level_allocates r room valid.1.2.1 d
+  obtain ⟨arena, reserve, funded, _⟩ := Arena.State.reserve_ok r.arena
+    (target := level.index.nodes + (b.lane d.flip).index.nodes) (by omega) (by omega)
   obtain ⟨slot, orders, alloc, pool, free, _⟩ := Pool.acquire_ok (r.orders d)
     (by rw [List.length_map, r.item_count]; exact room)
   let item : Item := ⟨slot, o⟩
@@ -149,7 +153,7 @@ theorem rest_ok (r : Rep cfg b s) (clear : ∀ y ∈ s.side d.flip, before d o.p
   obtain ⟨fields, write, maintained⟩ := Id.Fields.reserve_ok (x := ⟨addr, o.id, slot⟩)
     r.fields r.cfgOK.2.2.2 space v.inside unused
   let new := Impl.combine d lane (b.lane d.flip) orders level.pool
-    (Id.insert b.ids addr o.id slot) fields
+    (Id.insert b.ids addr o.id slot) fields arena
   have view : View d lane (enqueue d o (s.side d)) := by
     refine ⟨?_, ok.valid, ?_, ok.cache, push_links (item := item) r ok free⟩
     · dsimp only [lane]
@@ -163,10 +167,10 @@ theorem rest_ok (r : Rep cfg b s) (clear : ∀ y ∈ s.side d.flip, before d o.p
   have indexed := r.ids.insert v (fun mem => fresh (r.keys.mem_iff.mp mem)) unused space
   have rep : Rep cfg new (orient d (enqueue d o (s.side d)) (s.side d.flip)) := by
     exact assemble r.policy good.wf (by rw [own_side]; exact view) (by rw [opp_side]; exact r.lane _)
-      (pool.perm (perm.map Item.slot)) ok.pool indexed maintained
+      (pool.perm (perm.map Item.slot)) ok.pool indexed funded maintained
       (((r.table d).cons item.binding).trans (perm.map Item.binding))
   refine ⟨new, ?_, rep⟩
-  simp only [rest, create, alloc, if_neg v.free, write, Option.some_bind]
+  simp only [rest, create, alloc, if_neg v.free, reserve, write, Option.some_bind]
   exact rep.checked
 
 end Mazesoba.Storage

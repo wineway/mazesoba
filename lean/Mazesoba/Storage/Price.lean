@@ -164,5 +164,10 @@ theorem forest {a b : Index p w} (ha : a.OK) (hb : b.OK)
     rw [join]
     exact Nat.le_trans (Nat.add_le_add (arena ha).2 (arena hb).2) total
 
+def nodes (z : Index p w) := Arena.used z.trees
+
+theorem paired (a b : Index p w) : Arena.used (a.trees ++ b.trees) = a.nodes + b.nodes := by
+  cases h : p.hybrid <;> simp [nodes, trees, Arena.used, h, Nat.add_assoc]
+
 end Index
 end Mazesoba.Storage
