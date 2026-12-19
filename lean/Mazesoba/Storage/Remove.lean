@@ -54,9 +54,10 @@ def remove (cfg : Config) (b : Impl p cfg.priceWidth) (d : Side) (x : Item)
   | some (some row) =>
     let remaining := a.items.erase x
     match Id.erase p.ids cfg.capacity b.ids cell, Id.Fields.release p.ids cfg.capacity b.fields cell,
-        b.orders.release x.slot, trim b d row remaining with
+        b.orders.release x.slot, trim b d row x.slot with
     | some ids, some fields, some orders, some level =>
-      let lane : Lane p cfg.priceWidth := ⟨remaining, level.index, level.top⟩
+      let lane : Lane p cfg.priceWidth :=
+    ⟨remaining, level.index, level.top, (b.lane d).links.unlink row.slot x.slot⟩
       Impl.checked cfg (Impl.combine d lane (b.lane d.flip) orders level.pool ids fields)
     | _, _, _, _ => none
   | _ => none
@@ -74,10 +75,12 @@ theorem remove_ok (r : Rep cfg b s) (live : x ∈ (b.lane d).items)
   obtain ⟨fields, write, maintained⟩ :=
     Id.Fields.release_ok r.fields r.ids r.cfgOK.2.2.2 mem stable
   let remaining := (b.lane d).items.erase x
-  let lane : Lane p cfg.priceWidth := ⟨remaining, level.index, level.top⟩
+  let lane : Lane p cfg.priceWidth :=
+    ⟨remaining, level.index, level.top, (b.lane d).links.unlink row.slot x.slot⟩
   let out := Impl.combine d lane (b.lane d.flip) os level.pool ids fields
   have own : View d lane (eraseId x.order.id (s.side d)) := by
-    refine ⟨detach r live, trimmed.valid, ?_, trimmed.cache⟩
+    refine ⟨detach r live, trimmed.valid, ?_, trimmed.cache,
+      fun y hy => unlink_links r live lev key y (trimmed.subset hy)⟩
     intro k
     rw [← detach r live, prices, List.map_map]
     exact trimmed.covered k

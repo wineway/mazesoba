@@ -13,9 +13,10 @@ def Impl.peek (b : Impl p w) (d : Side) : Option (Option Item) :=
   | none => some none
   | some row =>
     if b.levels.live row.slot then
-      match (a.queue row.key).head? with
+      match (a.links.get row.slot).next.start with
       | none => none
-      | some item => if b.orders.live item.slot then some (some item) else none
+      | some slot =>
+        if b.orders.live slot then (fetchItem a.items slot).map some else none
     else none
 
 theorem peek_empty (r : Rep cfg b s) (empty : s.side d = []) : b.peek d = some none := by
@@ -42,7 +43,12 @@ theorem peek_head (r : Rep cfg b s) (head : s.side d = m :: ms) :
     have mem : x ∈ (b.lane d).items := by rw [eq]; simp
     refine ⟨x, ?_, rfl, orders.1⟩
     have same : x.key = row.key := by rw [value, Item.key, orders.1]
-    simp [Impl.peek, cache, (r.level_safe live).1, Lane.queue, eq, same, (r.no_dangling mem).1]
+    have first := (v.linked _ live).head
+    simp [Lane.queue, eq, same] at first
+    have found : fetchItem (b.lane d).items x.slot = some x := find_key (r.lane_slots d) mem
+    simp only [Impl.peek, cache, (r.level_safe live).1, if_true, first,
+      (r.no_dangling mem).1, found]
+    rfl
 
 def removeMaker (cfg : Config) (b : Impl p cfg.priceWidth) (d : Side) (x : Item) :=
   let hint := b.fields.saved x.slot
@@ -99,12 +105,20 @@ theorem head_reduced (r : Rep cfg b s) (head : s.side d = m :: ms)
   · refine assemble r.policy wf ?_ (by rw [opp_side]; exact r.lane d.flip)
       slots (r.levels d) r.ids r.fields indexed
     rw [own_side]
-    refine ⟨?_, v.index, ?_, v.cache⟩
+    refine ⟨?_, v.index, ?_, v.cache, ?_⟩
     · simp [a, y, order, decoded.2]
     · intro k
       have he := v.covered k
       rw [head] at he
       exact he
+    · intro row mem
+      have prior := v.linked row mem
+      have eq : (a.queue row.key).map Item.slot =
+          ((b.lane d).queue row.key).map Item.slot := by
+        simp only [a, y, Lane.queue, items, List.filter_cons, Item.key]
+        split <;> rfl
+      rw [eq]
+      exact prior
   · unfold out
     cases d <;> rfl
 

@@ -13,6 +13,7 @@ the audit. Theorem checking itself uses the Lean kernel. -/
 #print axioms Mazesoba.checkpoint_history
 #print axioms Mazesoba.Storage.init_rep
 #print axioms Mazesoba.Storage.get_level_allocates
+#print axioms Mazesoba.Storage.Fifo.traverse
 #print axioms Mazesoba.Storage.observe_rep
 #print axioms Mazesoba.Storage.Id.Fields.add_valid
 #print axioms Mazesoba.Storage.Id.Fields.remove_valid
@@ -73,6 +74,13 @@ variable {cfg : Config} {p q : Policy} {b : Impl p cfg.priceWidth} {s : Book}
 example (ok : p.OK cfg) : Rep cfg (Impl.init p cfg.priceWidth) empty := init_rep ok
 
 example (r : Rep cfg b s) : Observes cfg b s := observe_rep r
+
+example {d : Side} {row : Row} (r : Rep cfg b s) (live : row ∈ (b.lane d).index.rows) :
+    let slots := ((b.lane d).queue row.key).map Item.slot
+    let q := (b.lane d).links.get row.slot
+    q.next.walk slots slots.length q.next.start = some slots ∧
+      q.prev.walk slots.reverse slots.length q.prev.start = some slots.reverse :=
+  Fifo.traverse ((r.lane d).linked _ live) (r.queue_unique d _)
 
 example (r : Rep cfg b s) (id : Nat) :
     Impl.find cfg b id = some (s.find id) ∧ b.visit = some s ∧
@@ -203,7 +211,12 @@ run_cmd do
     ``Mazesoba.Storage.Pool.release_ok, ``Mazesoba.Storage.Chain.walk,
     ``Mazesoba.Storage.Chain.walk_reverse, ``Mazesoba.Storage.Chain.splice,
     ``Mazesoba.Storage.Chain.splice_back, ``Mazesoba.Storage.Chain.unlink,
-    ``Mazesoba.Storage.Chain.free_stack, ``Mazesoba.Storage.Ring.pos_mask,
+    ``Mazesoba.Storage.Chain.free_stack, ``Mazesoba.Storage.Pointers.read_set,
+    ``Mazesoba.Storage.Pointers.walk_eq, ``Mazesoba.Storage.Fifo.neighbors,
+    ``Mazesoba.Storage.Fifo.push_ok, ``Mazesoba.Storage.Fifo.unlink_ok,
+    ``Mazesoba.Storage.Fifo.traverse, ``Mazesoba.Storage.push_links,
+    ``Mazesoba.Storage.unlink_links, ``Mazesoba.Storage.still_live,
+    ``Mazesoba.Storage.peek_head, ``Mazesoba.Storage.Ring.pos_mask,
     ``Mazesoba.Storage.Ring.rank_mask, ``Mazesoba.Storage.IdPolicy.sizes,
     ``Mazesoba.Storage.IdPolicy.saved_home, ``Mazesoba.Storage.IdPolicy.grouped_home,
     ``Mazesoba.Storage.Id.lookup_ok, ``Mazesoba.Storage.Id.Linear.erase_ok,

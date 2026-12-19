@@ -109,8 +109,9 @@ def fetchItem (items : List Item) (slot : Nat) := items.find? (fun x => x.slot =
 def Impl.readQueue (b : Impl p w) (d : Side) (r : Row) : Option (List Item) :=
   let a := b.lane d
   let slots := (a.queue r.key).map Item.slot
+  let links := (a.links.get r.slot).next
   if b.levels.live r.slot then
-    (Chain.follow slots slots.length (Chain.edge slots none)).bind
+    (links.walk slots slots.length links.start).bind
       (fun path => path.mapM (fetchItem a.items))
   else none
 
@@ -121,7 +122,7 @@ def Impl.visitSide (b : Impl p w) (d : Side) : Option (List Order) := do
 
 theorem read_queue (r : Rep cfg b s) {row : Row} (mem : row ∈ (b.lane d).index.rows) :
     b.readQueue d row = some ((b.lane d).queue row.key) := by
-  have walk := Chain.walk (r.queue_unique d row.key)
+  have walk := (Fifo.traverse ((r.lane d).linked row mem) (r.queue_unique d row.key)).1
   simp only [Impl.readQueue, (r.level_safe mem).1, if_true, walk]
   apply map_fetch (key := Item.slot)
   exact fun x hx => find_key (r.lane_slots d) (List.mem_filter.mp hx).1

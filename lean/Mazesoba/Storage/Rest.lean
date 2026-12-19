@@ -67,6 +67,50 @@ end Item
 variable {p : Policy} {cfg : Config} {b : Impl p cfg.priceWidth}
   {s : Book} {d : Side} {o : Order} {addr : Id.Addr}
 
+theorem push_links {a : Creation p cfg.priceWidth} {item : Item}
+    (r : Rep cfg b s) (ok : Created cfg b d item.key a)
+    (free : item.slot ∉ (b.items d).map Item.slot) (row : Row) (mem : row ∈ a.index.rows) :
+    let lane := b.lane d
+    let links := lane.links.push b.levels a.slot item.slot
+    Fifo.OK (links.get row.slot)
+      (((Item.link d item lane.items).filter (fun x => x.key == row.key)).map Item.slot) := by
+  have sorted : Sorted d ((b.lane d).items.map Item.order) := by
+    rw [(r.lane d).decoded]
+    exact (r.wf.sides d).ownSorted
+  have target := ok.destination
+  have unique := ok.pool.unique
+  rw [List.map_append] at unique
+  dsimp only
+  rw [Item.link_fifo d item sorted, List.map_append, Fifo.Table.push]
+  by_cases same : row.key = item.key
+  · have eq := same_key ok.valid.sorted.nodup mem target same
+    subst row
+    rw [Fifo.Table.get_put, if_pos rfl, List.map_singleton]
+    apply Fifo.push_ok (ok.links _ target)
+    have fresh : item.slot ∉ ((b.lane d).queue item.key).map Item.slot := by
+      intro hit
+      obtain ⟨y, hy, eq⟩ := List.mem_map.mp hit
+      exact free (List.mem_map.mpr ⟨y, List.mem_append_left _ (List.mem_filter.mp hy).1, eq⟩)
+    exact (List.perm_append_comm (l₂ := [item.slot])).symm.nodup
+      (List.nodup_cons.mpr ⟨fresh, r.queue_unique d _⟩)
+  · have ne : row.slot ≠ a.slot := by
+      intro slot
+      have eq := same_key (List.pairwise_append.mp unique).1 mem target slot
+      exact same (congrArg Row.key eq)
+    rw [Fifo.Table.other _ _ ne, if_neg same, List.map_nil, List.append_nil]
+    have prior := ok.links _ mem
+    have present := ((ok.covered _).mp (List.mem_map_of_mem (f := Row.key) mem)).resolve_left same
+    obtain ⟨old, was, key⟩ := List.mem_map.mp present
+    have nonempty := (r.lane d).queue_nonempty was
+    rw [key] at nonempty
+    rw [Fifo.Table.openLevel] at prior
+    split at prior
+    · exact prior
+    next dead =>
+      have empty := prior.head
+      change none = _ at empty
+      exact False.elim (nonempty (by simpa using empty.symm))
+
 def rest (cfg : Config) (b : Impl p cfg.priceWidth) (d : Side) (o : Order) (addr : Id.Addr) :
     Option (Impl p cfg.priceWidth) :=
   match getLevel cfg b d o.price.val with
@@ -77,7 +121,8 @@ def rest (cfg : Config) (b : Impl p cfg.priceWidth) (d : Side) (o : Order) (addr
     | some (slot, orders) =>
       if addr ∈ b.ids.map Id.Cell.addr then none else
       let lane : Lane p cfg.priceWidth :=
-        ⟨Item.link d ⟨slot, o⟩ (b.lane d).items, level.index, level.top⟩
+        ⟨Item.link d ⟨slot, o⟩ (b.lane d).items, level.index, level.top,
+          (b.lane d).links.push b.levels level.slot slot⟩
       (Id.Fields.reserve p.ids cfg.capacity b.fields ⟨addr, o.id, slot⟩).bind fun fields =>
         Impl.checked cfg (Impl.combine d lane (b.lane d.flip) orders level.pool
           (Id.insert b.ids addr o.id slot) fields)
@@ -96,7 +141,9 @@ theorem rest_ok (r : Rep cfg b s) (clear : ∀ y ∈ s.side d.flip, before d o.p
   obtain ⟨slot, orders, alloc, pool, free, _⟩ := Pool.acquire_ok (r.orders d)
     (by rw [List.length_map, r.item_count]; exact room)
   let item : Item := ⟨slot, o⟩
-  let lane : Lane p cfg.priceWidth := ⟨Item.link d item (b.lane d).items, level.index, level.top⟩
+  let lane : Lane p cfg.priceWidth :=
+    ⟨Item.link d item (b.lane d).items, level.index, level.top,
+      (b.lane d).links.push b.levels level.slot slot⟩
   have unused : slot ∉ b.ids.map Id.Cell.slot := fun mem => free ((r.slots d).mem_iff.mp mem)
   have space : b.ids.length < cfg.capacity := by rw [r.id_size]; exact room
   obtain ⟨fields, write, maintained⟩ := Id.Fields.reserve_ok (x := ⟨addr, o.id, slot⟩)
@@ -104,7 +151,7 @@ theorem rest_ok (r : Rep cfg b s) (clear : ∀ y ∈ s.side d.flip, before d o.p
   let new := Impl.combine d lane (b.lane d.flip) orders level.pool
     (Id.insert b.ids addr o.id slot) fields
   have view : View d lane (enqueue d o (s.side d)) := by
-    refine ⟨?_, ok.valid, ?_, ok.cache⟩
+    refine ⟨?_, ok.valid, ?_, ok.cache, push_links (item := item) r ok free⟩
     · dsimp only [lane]
       rw [Item.link_orders, old.decoded]
     · intro k

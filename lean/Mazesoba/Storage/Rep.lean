@@ -1,5 +1,5 @@
 import Mazesoba.Storage.IdState
-import Mazesoba.Storage.Links
+import Mazesoba.Storage.Fifo
 import Mazesoba.Storage.PriceEdit
 import Mazesoba.Proofs.Milestone
 
@@ -23,6 +23,7 @@ structure Lane (p : Policy) (w : Width) where
   items : List Item
   index : Index p w
   cache : Option Row
+  links : Fifo.Table
   deriving Repr
 
 def Lane.queue {p : Policy} {w : Width} (a : Lane p w) (key : Nat) :=
@@ -33,6 +34,7 @@ structure View {p : Policy} {w : Width} (d : Side) (a : Lane p w) (xs : List Ord
   index : a.index.OK
   covered : ∀ key, key ∈ Rows.keys a.index.rows ↔ key ∈ prices xs
   cache : a.cache = Rows.top d a.index.rows
+  linked : ∀ row ∈ a.index.rows, Fifo.OK (a.links.get row.slot) ((a.queue row.key).map Item.slot)
 
 structure Impl (p : Policy) (w : Width) where
   bid : Lane p w
@@ -66,7 +68,7 @@ def checked (cfg : Config) (b : Impl p cfg.priceWidth) :=
   if Arena.used b.trees + 2 ≤ p.capacity cfg.priceWidth cfg.capacity then some b else none
 
 def init (p : Policy) (w : Width) : Impl p w :=
-  let side : Lane p w := ⟨[], .blank p w, none⟩
+  let side : Lane p w := ⟨[], .blank p w, none, {}⟩
   ⟨side, side, .clear, .clear, [], .clear⟩
 
 @[simp] theorem lane_combine (d : Side) (a c : Lane p w) (os ls : Pool) (ids : Id.Table)
@@ -116,7 +118,7 @@ theorem init_rep (policy : p.OK cfg) : Rep cfg (Impl.init p cfg.priceWidth) empt
   · exact policy
   · exact empty_wf cfg
   · intro d
-    cases d <;> exact ⟨rfl, Index.blank_ok .., by intro; rfl, rfl⟩
+    cases d <;> exact ⟨rfl, Index.blank_ok .., by intro; rfl, rfl, by intro row mem; contradiction⟩
   · intro d
     cases d <;> exact Pool.clear_ok _
   · intro d

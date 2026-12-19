@@ -120,6 +120,12 @@ def faults : Test Unit := do
   let consumed := exec cfg broken (order 1 .buy 10 1)
   unless consumed.answer.isNone && consumed.trades = [⟨0, 1, ⟨10⟩, ⟨1⟩⟩] do
     throw "missing maker did not preserve the emitted prefix"
+  let noHead := {live with ask := {live.ask with links := {}}}
+  unless (exec cfg noHead (order 1 .buy 10 1)).answer.isNone do throw "missing queue head"
+  let queue := live.ask.links.get 0
+  let cycle := {queue with next := queue.next.set (some 0) (some 0)}
+  let cyclic := {live with ask := {live.ask with links := live.ask.links.put 0 cycle}}
+  unless cyclic.visit.isNone do throw "cyclic queue was accepted"
   let dangling := {live with levels := Pool.clear}
   unless dangling.visit.isNone && (exec cfg dangling (order 1 .buy 10 1)).answer.isNone do
     throw "dangling level was read"
