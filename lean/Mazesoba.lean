@@ -10,3 +10,4 @@ import Mazesoba.Storage.PriceEdit
 import Mazesoba.Storage.Maker
 import Mazesoba.Storage.Execute
 import Mazesoba.Storage.Restore
+import Mazesoba.Storage.History
