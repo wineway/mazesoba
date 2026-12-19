@@ -222,9 +222,10 @@ Both hybrid indexes executed roughly half as many branches as their tree-only co
 and had fewer branch mispredictions per command. With one million orders and a 0% hot
 price probability, the tree-only B+ tree and B-tree executed 0.55 and 0.53 instructions
 per cycle, respectively. Cache misses accounted for 43% and 45% of the corresponding
-reference counts. Both P99.9 values exceeded 9 microseconds. Random memory access across
-a large working set is an important constraint at this scale. Repeat the tests on the
-target server with a representative command distribution.
+reference counts. Both P99.9 values exceeded 9 microseconds. A
+[follow-up on the million-order tail](million-order-tail.md) measured long stalls on
+loads that missed L3 and observed simultaneous delays on another physical core.
+Repeat the tests on the target server with a representative command distribution.
 
 ## Reproduce the benchmarks
 

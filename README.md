@@ -286,6 +286,7 @@ The caller chooses span boundaries for scheduling and committed log progress.
 
 - [Order book index optimization plan](docs/index-optimization-plan.md)
 - [SIMD options, benchmark results and reproduction](docs/simd-performance.md)
+- [Why P99.9 reached 9 microseconds at one million orders](docs/million-order-tail.md)
 - [SIMD implementation plan and prototype results](docs/simd-optimization-plan.md)
 - [SIMD research for B+ trees and B-trees, including search, shifts and compression](docs/simd-tree-research.md)
 - [Index policies, prefetch distances and trace replay](docs/index-performance.md)

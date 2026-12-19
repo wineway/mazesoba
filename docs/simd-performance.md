@@ -225,8 +225,12 @@ disabled, alternating cores. Of the 5,487 distinct command positions that
 exceeded 5 microseconds, 5,463 did so once and 24 did so twice. No position
 exceeded that threshold three times. A separate integer loop with the same
 clock also saw occasional delays but had a median P99.9 near 0.30 microseconds.
-The cause of the book's higher tail remains unresolved. Use dedicated
-hardware to set production latency limits.
+The [follow-up investigation](million-order-tail.md) attributed 94.4% of
+the 9 to 10 microsecond B+ commands in a separate set of runs to stalls
+with a demand load outstanding after an L3 miss. Independent loads on a
+second core stalled at the same time. These pauses tracked changes in
+uncore frequency. Frequency polling itself changed the tail, so measure
+production latency on the target machine with separate diagnostic runs.
 
 To repeat the extra test, use the `control` and `search` executables in
 `build/gcc-full` and `build/gcc-avx2` from the reproduction below. Run

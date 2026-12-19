@@ -1,0 +1,215 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="466" viewBox="0 0 1040 466" role="img" aria-labelledby="title desc">
+  <title id="title">Two peaks in the million-order B+ tail</title>
+  <desc id="desc">The largest counts of commands stalled on outstanding L3 misses fall near 9 and 12 microseconds. The chart pools 14 latency passes with frequency polling disabled.</desc>
+  <rect width="1040" height="466" rx="12" fill="#f7f9fb"/>
+  <g font-family="DejaVu Sans, sans-serif" fill="#162d41">
+    <text x="32" y="38" fill="#162d41" font-size="23" font-weight="700" text-anchor="start">Commands exceeding 5 microseconds</text>
+    <text x="32" y="65" fill="#486070" font-size="16" font-weight="400" text-anchor="start">1M orders, B+ tree  /  14 passes without frequency polling</text>
+    <rect x="648.00" y="27.00" width="16.00" height="16.00" fill="#006a81"/>
+    <text x="671" y="41" fill="#162d41" font-size="16" font-weight="700" text-anchor="start">L3 stall (10,480)</text>
+    <rect x="850.00" y="27.00" width="16.00" height="16.00" fill="#da7e22"/>
+    <text x="873" y="41" fill="#162d41" font-size="16" font-weight="700" text-anchor="start">Other (1,624)</text>
+    <text x="80" y="103" fill="#395366" font-size="14" font-weight="700" text-anchor="start">Commands per 250 ns bin</text>
+    <rect x="82.00" y="384.00" width="922.50" height="1.00" fill="#6b808d"/>
+    <text x="70" y="389" fill="#486070" font-size="14" font-weight="400" text-anchor="end">0</text>
+    <rect x="82.00" y="321.00" width="922.50" height="1.00" fill="#d2dde3"/>
+    <text x="70" y="326" fill="#486070" font-size="14" font-weight="400" text-anchor="end">500</text>
+    <rect x="82.00" y="258.00" width="922.50" height="1.00" fill="#d2dde3"/>
+    <text x="70" y="263" fill="#486070" font-size="14" font-weight="400" text-anchor="end">1,000</text>
+    <rect x="82.00" y="195.00" width="922.50" height="1.00" fill="#d2dde3"/>
+    <text x="70" y="200" fill="#486070" font-size="14" font-weight="400" text-anchor="end">1,500</text>
+    <rect x="82.00" y="132.00" width="922.50" height="1.00" fill="#d2dde3"/>
+    <text x="70" y="137" fill="#486070" font-size="14" font-weight="400" text-anchor="end">2,000</text>
+    <g><title>5,000 to 5,250 ns | 0 L3 stalls and 6 other</title>
+    <rect x="83.00" y="383.24" width="18.50" height="0.76" fill="#da7e22"/>
+    </g>
+    <rect x="82.00" y="384.00" width="1.00" height="7.00" fill="#6b808d"/>
+    <text x="82" y="410" fill="#162d41" font-size="15" font-weight="400" text-anchor="middle">5</text>
+    <g><title>5,250 to 5,500 ns | 0 L3 stalls and 7 other</title>
+    <rect x="103.50" y="383.12" width="18.50" height="0.88" fill="#da7e22"/>
+    </g>
+    <g><title>5,500 to 5,750 ns | 0 L3 stalls and 6 other</title>
+    <rect x="124.00" y="383.24" width="18.50" height="0.76" fill="#da7e22"/>
+    </g>
+    <g><title>5,750 to 6,000 ns | 0 L3 stalls and 7 other</title>
+    <rect x="144.50" y="383.12" width="18.50" height="0.88" fill="#da7e22"/>
+    </g>
+    <g><title>6,000 to 6,250 ns | 1 L3 stalls and 31 other</title>
+    <rect x="165.00" y="383.87" width="18.50" height="0.13" fill="#006a81"/>
+    <rect x="165.00" y="379.97" width="18.50" height="3.91" fill="#da7e22"/>
+    </g>
+    <rect x="164.00" y="384.00" width="1.00" height="7.00" fill="#6b808d"/>
+    <text x="164" y="410" fill="#162d41" font-size="15" font-weight="400" text-anchor="middle">6</text>
+    <g><title>6,250 to 6,500 ns | 146 L3 stalls and 87 other</title>
+    <rect x="185.50" y="365.60" width="18.50" height="18.40" fill="#006a81"/>
+    <rect x="185.50" y="354.64" width="18.50" height="10.96" fill="#da7e22"/>
+    </g>
+    <g><title>6,500 to 6,750 ns | 612 L3 stalls and 99 other</title>
+    <rect x="206.00" y="306.89" width="18.50" height="77.11" fill="#006a81"/>
+    <rect x="206.00" y="294.41" width="18.50" height="12.47" fill="#da7e22"/>
+    </g>
+    <g><title>6,750 to 7,000 ns | 401 L3 stalls and 86 other</title>
+    <rect x="226.50" y="333.47" width="18.50" height="50.53" fill="#006a81"/>
+    <rect x="226.50" y="322.64" width="18.50" height="10.84" fill="#da7e22"/>
+    </g>
+    <g><title>7,000 to 7,250 ns | 118 L3 stalls and 42 other</title>
+    <rect x="247.00" y="369.13" width="18.50" height="14.87" fill="#006a81"/>
+    <rect x="247.00" y="363.84" width="18.50" height="5.29" fill="#da7e22"/>
+    </g>
+    <rect x="246.00" y="384.00" width="1.00" height="7.00" fill="#6b808d"/>
+    <text x="246" y="410" fill="#162d41" font-size="15" font-weight="400" text-anchor="middle">7</text>
+    <g><title>7,250 to 7,500 ns | 41 L3 stalls and 23 other</title>
+    <rect x="267.50" y="378.83" width="18.50" height="5.17" fill="#006a81"/>
+    <rect x="267.50" y="375.94" width="18.50" height="2.90" fill="#da7e22"/>
+    </g>
+    <g><title>7,500 to 7,750 ns | 11 L3 stalls and 20 other</title>
+    <rect x="288.00" y="382.61" width="18.50" height="1.39" fill="#006a81"/>
+    <rect x="288.00" y="380.09" width="18.50" height="2.52" fill="#da7e22"/>
+    </g>
+    <g><title>7,750 to 8,000 ns | 2 L3 stalls and 11 other</title>
+    <rect x="308.50" y="383.75" width="18.50" height="0.25" fill="#006a81"/>
+    <rect x="308.50" y="382.36" width="18.50" height="1.39" fill="#da7e22"/>
+    </g>
+    <g><title>8,000 to 8,250 ns | 1 L3 stalls and 11 other</title>
+    <rect x="329.00" y="383.87" width="18.50" height="0.13" fill="#006a81"/>
+    <rect x="329.00" y="382.49" width="18.50" height="1.39" fill="#da7e22"/>
+    </g>
+    <rect x="328.00" y="384.00" width="1.00" height="7.00" fill="#6b808d"/>
+    <text x="328" y="410" fill="#162d41" font-size="15" font-weight="400" text-anchor="middle">8</text>
+    <g><title>8,250 to 8,500 ns | 4 L3 stalls and 13 other</title>
+    <rect x="349.50" y="383.50" width="18.50" height="0.50" fill="#006a81"/>
+    <rect x="349.50" y="381.86" width="18.50" height="1.64" fill="#da7e22"/>
+    </g>
+    <g><title>8,500 to 8,750 ns | 89 L3 stalls and 4 other</title>
+    <rect x="370.00" y="372.79" width="18.50" height="11.21" fill="#006a81"/>
+    <rect x="370.00" y="372.28" width="18.50" height="0.50" fill="#da7e22"/>
+    </g>
+    <g><title>8,750 to 9,000 ns | 595 L3 stalls and 15 other</title>
+    <rect x="390.50" y="309.03" width="18.50" height="74.97" fill="#006a81"/>
+    <rect x="390.50" y="307.14" width="18.50" height="1.89" fill="#da7e22"/>
+    </g>
+    <g><title>9,000 to 9,250 ns | 1,975 L3 stalls and 73 other</title>
+    <rect x="411.00" y="135.15" width="18.50" height="248.85" fill="#006a81"/>
+    <rect x="411.00" y="125.95" width="18.50" height="9.20" fill="#da7e22"/>
+    </g>
+    <rect x="410.00" y="384.00" width="1.00" height="7.00" fill="#6b808d"/>
+    <text x="410" y="410" fill="#162d41" font-size="15" font-weight="400" text-anchor="middle">9</text>
+    <g><title>9,250 to 9,500 ns | 1,961 L3 stalls and 126 other</title>
+    <rect x="431.50" y="136.91" width="18.50" height="247.09" fill="#006a81"/>
+    <rect x="431.50" y="121.04" width="18.50" height="15.88" fill="#da7e22"/>
+    </g>
+    <g><title>9,500 to 9,750 ns | 984 L3 stalls and 88 other</title>
+    <rect x="452.00" y="260.02" width="18.50" height="123.98" fill="#006a81"/>
+    <rect x="452.00" y="248.93" width="18.50" height="11.09" fill="#da7e22"/>
+    </g>
+    <g><title>9,750 to 10,000 ns | 303 L3 stalls and 24 other</title>
+    <rect x="472.50" y="345.82" width="18.50" height="38.18" fill="#006a81"/>
+    <rect x="472.50" y="342.80" width="18.50" height="3.02" fill="#da7e22"/>
+    </g>
+    <g><title>10,000 to 10,250 ns | 102 L3 stalls and 15 other</title>
+    <rect x="493.00" y="371.15" width="18.50" height="12.85" fill="#006a81"/>
+    <rect x="493.00" y="369.26" width="18.50" height="1.89" fill="#da7e22"/>
+    </g>
+    <rect x="492.00" y="384.00" width="1.00" height="7.00" fill="#6b808d"/>
+    <text x="492" y="410" fill="#162d41" font-size="15" font-weight="400" text-anchor="middle">10</text>
+    <g><title>10,250 to 10,500 ns | 47 L3 stalls and 7 other</title>
+    <rect x="513.50" y="378.08" width="18.50" height="5.92" fill="#006a81"/>
+    <rect x="513.50" y="377.20" width="18.50" height="0.88" fill="#da7e22"/>
+    </g>
+    <g><title>10,500 to 10,750 ns | 6 L3 stalls and 14 other</title>
+    <rect x="534.00" y="383.24" width="18.50" height="0.76" fill="#006a81"/>
+    <rect x="534.00" y="381.48" width="18.50" height="1.76" fill="#da7e22"/>
+    </g>
+    <g><title>10,750 to 11,000 ns | 3 L3 stalls and 12 other</title>
+    <rect x="554.50" y="383.62" width="18.50" height="0.38" fill="#006a81"/>
+    <rect x="554.50" y="382.11" width="18.50" height="1.51" fill="#da7e22"/>
+    </g>
+    <g><title>11,000 to 11,250 ns | 0 L3 stalls and 10 other</title>
+    <rect x="575.00" y="382.74" width="18.50" height="1.26" fill="#da7e22"/>
+    </g>
+    <rect x="574.00" y="384.00" width="1.00" height="7.00" fill="#6b808d"/>
+    <text x="574" y="410" fill="#162d41" font-size="15" font-weight="400" text-anchor="middle">11</text>
+    <g><title>11,250 to 11,500 ns | 0 L3 stalls and 13 other</title>
+    <rect x="595.50" y="382.36" width="18.50" height="1.64" fill="#da7e22"/>
+    </g>
+    <g><title>11,500 to 11,750 ns | 16 L3 stalls and 6 other</title>
+    <rect x="616.00" y="381.98" width="18.50" height="2.02" fill="#006a81"/>
+    <rect x="616.00" y="381.23" width="18.50" height="0.76" fill="#da7e22"/>
+    </g>
+    <g><title>11,750 to 12,000 ns | 271 L3 stalls and 3 other</title>
+    <rect x="636.50" y="349.85" width="18.50" height="34.15" fill="#006a81"/>
+    <rect x="636.50" y="349.48" width="18.50" height="0.38" fill="#da7e22"/>
+    </g>
+    <g><title>12,000 to 12,250 ns | 855 L3 stalls and 26 other</title>
+    <rect x="657.00" y="276.27" width="18.50" height="107.73" fill="#006a81"/>
+    <rect x="657.00" y="272.99" width="18.50" height="3.28" fill="#da7e22"/>
+    </g>
+    <rect x="656.00" y="384.00" width="1.00" height="7.00" fill="#6b808d"/>
+    <text x="656" y="410" fill="#162d41" font-size="15" font-weight="400" text-anchor="middle">12</text>
+    <g><title>12,250 to 12,500 ns | 1,026 L3 stalls and 38 other</title>
+    <rect x="677.50" y="254.72" width="18.50" height="129.28" fill="#006a81"/>
+    <rect x="677.50" y="249.94" width="18.50" height="4.79" fill="#da7e22"/>
+    </g>
+    <g><title>12,500 to 12,750 ns | 586 L3 stalls and 36 other</title>
+    <rect x="698.00" y="310.16" width="18.50" height="73.84" fill="#006a81"/>
+    <rect x="698.00" y="305.63" width="18.50" height="4.54" fill="#da7e22"/>
+    </g>
+    <g><title>12,750 to 13,000 ns | 226 L3 stalls and 50 other</title>
+    <rect x="718.50" y="355.52" width="18.50" height="28.48" fill="#006a81"/>
+    <rect x="718.50" y="349.22" width="18.50" height="6.30" fill="#da7e22"/>
+    </g>
+    <g><title>13,000 to 13,250 ns | 68 L3 stalls and 67 other</title>
+    <rect x="739.00" y="375.43" width="18.50" height="8.57" fill="#006a81"/>
+    <rect x="739.00" y="366.99" width="18.50" height="8.44" fill="#da7e22"/>
+    </g>
+    <rect x="738.00" y="384.00" width="1.00" height="7.00" fill="#6b808d"/>
+    <text x="738" y="410" fill="#162d41" font-size="15" font-weight="400" text-anchor="middle">13</text>
+    <g><title>13,250 to 13,500 ns | 25 L3 stalls and 79 other</title>
+    <rect x="759.50" y="380.85" width="18.50" height="3.15" fill="#006a81"/>
+    <rect x="759.50" y="370.90" width="18.50" height="9.95" fill="#da7e22"/>
+    </g>
+    <g><title>13,500 to 13,750 ns | 2 L3 stalls and 67 other</title>
+    <rect x="780.00" y="383.75" width="18.50" height="0.25" fill="#006a81"/>
+    <rect x="780.00" y="375.31" width="18.50" height="8.44" fill="#da7e22"/>
+    </g>
+    <g><title>13,750 to 14,000 ns | 2 L3 stalls and 51 other</title>
+    <rect x="800.50" y="383.75" width="18.50" height="0.25" fill="#006a81"/>
+    <rect x="800.50" y="377.32" width="18.50" height="6.43" fill="#da7e22"/>
+    </g>
+    <g><title>14,000 to 14,250 ns | 0 L3 stalls and 51 other</title>
+    <rect x="821.00" y="377.57" width="18.50" height="6.43" fill="#da7e22"/>
+    </g>
+    <rect x="820.00" y="384.00" width="1.00" height="7.00" fill="#6b808d"/>
+    <text x="820" y="410" fill="#162d41" font-size="15" font-weight="400" text-anchor="middle">14</text>
+    <g><title>14,250 to 14,500 ns | 1 L3 stalls and 35 other</title>
+    <rect x="841.50" y="383.87" width="18.50" height="0.13" fill="#006a81"/>
+    <rect x="841.50" y="379.46" width="18.50" height="4.41" fill="#da7e22"/>
+    </g>
+    <g><title>14,500 to 14,750 ns | 0 L3 stalls and 23 other</title>
+    <rect x="862.00" y="381.10" width="18.50" height="2.90" fill="#da7e22"/>
+    </g>
+    <g><title>14,750 to 15,000 ns | 0 L3 stalls and 9 other</title>
+    <rect x="882.50" y="382.87" width="18.50" height="1.13" fill="#da7e22"/>
+    </g>
+    <g><title>15,000 to 15,250 ns | 0 L3 stalls and 7 other</title>
+    <rect x="903.00" y="383.12" width="18.50" height="0.88" fill="#da7e22"/>
+    </g>
+    <rect x="902.00" y="384.00" width="1.00" height="7.00" fill="#6b808d"/>
+    <text x="902" y="410" fill="#162d41" font-size="15" font-weight="400" text-anchor="middle">15</text>
+    <g><title>15,250 to 15,500 ns | 0 L3 stalls and 9 other</title>
+    <rect x="923.50" y="382.87" width="18.50" height="1.13" fill="#da7e22"/>
+    </g>
+    <g><title>15,500 to 15,750 ns | 0 L3 stalls and 21 other</title>
+    <rect x="944.00" y="381.35" width="18.50" height="2.65" fill="#da7e22"/>
+    </g>
+    <g><title>15,750 to 16,000 ns | 0 L3 stalls and 20 other</title>
+    <rect x="964.50" y="381.48" width="18.50" height="2.52" fill="#da7e22"/>
+    </g>
+    <g><title>16000 ns and above | 0 L3 stalls and 176 other</title>
+    <rect x="985.00" y="361.82" width="18.50" height="22.18" fill="#da7e22"/>
+    </g>
+    <rect x="984.00" y="384.00" width="1.00" height="7.00" fill="#6b808d"/>
+    <text x="984" y="410" fill="#162d41" font-size="15" font-weight="400" text-anchor="middle">16+</text>
+    <text x="540" y="444" fill="#162d41" font-size="16" font-weight="700" text-anchor="middle">Command latency in microseconds</text>
+  </g>
+</svg>
