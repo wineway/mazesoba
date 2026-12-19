@@ -1,5 +1,7 @@
 #pragma once
 
+#include "trace.hpp"
+
 #include <mazesoba/order_book.hpp>
 
 #include <algorithm>
@@ -23,6 +25,9 @@ struct options {
     std::string_view tree = "bplus";
     std::string_view hybrid = "auto";
     std::string_view ids = "linear";
+    std::string_view maker;
+    std::string_view trace_path;
+    std::string_view dense_start;
     unsigned orders = 100000;
     unsigned ops = 131072;
     unsigned hit = 90;
@@ -39,18 +44,32 @@ struct generated_trace {
     };
     std::vector<limit> initial;
     std::vector<batch> batches;
+    std::size_t timed_ops;
+    unsigned warmup = warmup_batches;
 
-    explicit generated_trace(const options& cfg) {
+    explicit generated_trace(const options& cfg) : timed_ops(cfg.ops) {
+        if (!cfg.trace_path.empty()) {
+            warmup = 0;
+            timed_ops = read_trace<limit>(cfg.trace_path, [&](command cmd) {
+                if (batches.empty() || batches.back().timed.size() == batch_size) {
+                    batches.emplace_back().timed.reserve(batch_size);
+                }
+                batches.back().timed.push_back(cmd);
+            });
+            return;
+        }
         using enum mazesoba::side;
         const auto kind = cfg.workload;
         const bool trading = kind == "sweep" || kind == "partial" || kind == "fill";
+        const auto maker = cfg.maker == "bid" ? buy : sell;
+        const auto taker = maker == buy ? sell : buy;
         const unsigned makers =
             kind == "sweep" ? batch_size * sweep_size : (kind == "partial" ? 1 : batch_size);
         const unsigned prefill = trading ? cfg.orders - makers : cfg.orders;
         std::mt19937_64 rng(0x6d617a65);
         u64 next_id = 1;
         auto passive = [&]() -> limit {
-            const auto side = trading || (rng() & 1) ? buy : sell;
+            const auto side = trading ? taker : ((rng() & 1) ? buy : sell);
             // The source distribution does not depend on index width.
             const auto hot = rng() % 100 < cfg.hit;
             const u64 distance = hot ? rng() % 4096 : 4096 + rng() % 1048576;
@@ -75,11 +94,13 @@ struct generated_trace {
                 const u64 size = kind == "partial" ? batch_size + 1 : 1;
                 const auto id = next_id;
                 for (unsigned j = 0; j < makers; ++j) {
-                    b.setup.emplace_back(limit{{next_id++}, sell, {center + j}, {size}});
+                    const auto price = maker == buy ? center - 1 - j : center + j;
+                    b.setup.emplace_back(limit{{next_id++}, maker, {price}, {size}});
                 }
                 const u64 take = kind == "sweep" ? sweep_size : 1;
+                const auto price = maker == buy ? center - 1 - makers : center + makers;
                 for (unsigned j = 0; j < batch_size; ++j) {
-                    b.timed.emplace_back(limit{{next_id++}, buy, {center + makers}, {take}});
+                    b.timed.emplace_back(limit{{next_id++}, taker, {price}, {take}});
                 }
                 if (kind == "partial") {
                     b.cleanup.emplace_back(mazesoba::cancel_order{{id}});

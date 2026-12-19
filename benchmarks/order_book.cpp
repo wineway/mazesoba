@@ -15,21 +15,31 @@ namespace bench {
 using clock = std::chrono::steady_clock;
 using ns = std::chrono::nanoseconds;
 
+template <class T>
+u64 fold(T value) noexcept {
+    if constexpr (sizeof(T) > sizeof(u64)) {
+        return static_cast<u64>(value) ^ std::rotl(static_cast<u64>(value >> 64), 23);
+    }
+    return static_cast<u64>(value);
+}
+
 struct digest {
     u64 hash = 0;
     u64 fills = 0;
+    unsigned live = 0;
     bool failed = false;
 
     void operator()(const auto& fill) noexcept {
-        hash = std::rotl(hash, 7) ^ fill.maker.value ^ fill.taker.value ^
-               static_cast<u64>(fill.amount.value) ^ static_cast<u64>(fill.execution_price.value);
+        hash = std::rotl(hash, 7) ^ fill.maker.value ^ fill.taker.value ^ fold(fill.amount.value) ^
+               fold(fill.execution_price.value);
         ++fills;
     }
 
     void consume(const auto& result) noexcept {
         failed |=
             result.code != mazesoba::status::accepted && result.code != mazesoba::status::cancelled;
-        hash += static_cast<u64>(result.remaining.value) + static_cast<u64>(result.filled.value);
+        hash = std::rotl(hash, 13) ^ fold(result.remaining.value) ^
+               std::rotl(fold(result.filled.value), 29) ^ static_cast<u64>(result.code);
     }
 
     bool operator==(const digest&) const = default;
@@ -63,7 +73,10 @@ void apply_batch(Book& book, const std::vector<typename Book::command>& batch, u
 
 template <class Book, bool Latency>
 digest replay(const options& cfg, const trace<Book>& input, measurements& m) {
-    Book book({cfg.orders, {cfg.width ? center - cfg.width / 2 : 0}, cfg.width});
+    using price = typename Book::price_rep;
+    const price start_price = cfg.trace_path.empty() ? (cfg.width ? center - cfg.width / 2 : 0)
+                                                     : scaled_integer<price>(cfg.dense_start);
+    Book book({cfg.orders, {start_price}, cfg.width});
     m.memory = book.memory();
     digest result;
     for (const auto& order : input.initial) {
@@ -74,7 +87,7 @@ digest replay(const options& cfg, const trace<Book>& input, measurements& m) {
         for (const auto& cmd : b.setup) {
             result.consume(book.apply(cmd, result));
         }
-        if (i < warmup_batches) {
+        if (i < input.warmup) {
             apply_batch<false>(book, b.timed, cfg.prefetch, result, m);
         } else if constexpr (Latency) {
             apply_batch<true>(book, b.timed, cfg.prefetch, result, m);
@@ -88,20 +101,26 @@ digest replay(const options& cfg, const trace<Book>& input, measurements& m) {
         for (const auto& cmd : b.cleanup) {
             result.consume(book.apply(cmd, result));
         }
+        if (result.failed && !cfg.trace_path.empty()) {
+            throw std::runtime_error("rejected command in trace batch starting at line " +
+                                     std::to_string(i * batch_size + 1));
+        }
     }
     const u64 per = cfg.workload == "sweep"
                         ? sweep_size
                         : (cfg.workload == "partial" || cfg.workload == "fill" ? 1 : 0);
-    if (result.failed || result.fills != per * input.batches.size() * batch_size ||
-        book.size() != input.initial.size()) {
+    result.live = book.size();
+    if (result.failed ||
+        (cfg.trace_path.empty() && (result.fills != per * input.batches.size() * batch_size ||
+                                    result.live != input.initial.size()))) {
         throw std::runtime_error("inconsistent benchmark workload");
     }
+    result.fills -= per * input.warmup * batch_size;
     // Check all residual IDs, prices and FIFO positions, outside the timer.
     book.visit_orders([&](const auto& entry) {
         result.hash = std::rotl(result.hash, 11) ^ entry.id.value;
-        result.hash = std::rotl(result.hash, 17) ^ static_cast<u64>(entry.limit.value) ^
-                      (static_cast<u64>(entry.direction) << 63) ^
-                      static_cast<u64>(entry.amount.value);
+        result.hash = std::rotl(result.hash, 17) ^ fold(entry.limit.value) ^
+                      (static_cast<u64>(entry.direction) << 63) ^ fold(entry.amount.value);
     });
     return result;
 }
@@ -110,14 +129,14 @@ template <class Book>
 void run(const options& cfg) {
     const trace<Book> input(cfg);
     measurements m;
-    m.latency.resize(cfg.ops);
+    m.latency.resize(input.timed_ops);
     m.latency.clear();
     if (cfg.perf) {
         m.events.open_group();
     }
     const auto throughput = replay<Book, false>(cfg, input, m);
     const auto events = m.events.read_group();
-    if (replay<Book, true>(cfg, input, m) != throughput || m.latency.size() != cfg.ops) {
+    if (replay<Book, true>(cfg, input, m) != throughput || m.latency.size() != input.timed_ops) {
         throw std::runtime_error("throughput and latency runs diverged");
     }
     auto percentile = [&](std::size_t per_mille) {
@@ -126,20 +145,23 @@ void run(const options& cfg) {
         std::nth_element(m.latency.begin(), pos, m.latency.end());
         return *pos;
     };
-    const double cost = static_cast<double>(m.elapsed.count()) / cfg.ops;
+    const double cost =
+        static_cast<double>(m.elapsed.count()) / static_cast<double>(input.timed_ops);
     constexpr auto tree = Book::sparse_tree == mazesoba::tree_kind::bplus ? "bplus" : "btree";
     constexpr auto ids = Book::id_policy == mazesoba::id_index_kind::linear ? "linear" : "grouped";
-    std::cout << "cpu,bits,workload,orders,ops,hot_pct,tree,hybrid,width,prefetch,ids,"
+    std::cout << "cpu,bits,workload,orders,ops,hot_pct,tree,hybrid,width,prefetch,ids,maker,start,"
                  "ns_per_op,ops_per_s,p50_ns,p99_ns,"
                  "p999_ns,order_bytes,level_bytes,id_bytes,dense_bytes,tree_bytes,total_bytes,"
-                 "cycles,instructions,cache_references,cache_misses,branches,branch_misses,digest\n"
+                 "cycles,instructions,cache_references,cache_misses,branches,branch_misses,"
+                 "fills,live,digest\n"
               << cfg.cpu << ',' << cfg.bits << ',' << cfg.workload << ',' << cfg.orders << ','
-              << cfg.ops << ',' << cfg.hit << ',' << tree << ','
-              << (Book::use_hybrid ? "on" : "off") << ',' << cfg.width << ',' << cfg.prefetch << ','
-              << ids << ',' << std::fixed << std::setprecision(3) << cost << ','
-              << std::setprecision(0) << 1e9 / cost << ',' << percentile(500) << ','
-              << percentile(990) << ',' << percentile(999) << ',' << m.memory.orders / cfg.orders
-              << ',' << m.memory.levels / cfg.orders << ',' << m.memory.id_index << ','
+              << input.timed_ops << ',' << (cfg.trace_path.empty() ? std::to_string(cfg.hit) : "")
+              << ',' << tree << ',' << (Book::use_hybrid ? "on" : "off") << ',' << cfg.width << ','
+              << cfg.prefetch << ',' << ids << ',' << cfg.maker << ',' << cfg.dense_start << ','
+              << std::fixed << std::setprecision(3) << cost << ',' << std::setprecision(0)
+              << 1e9 / cost << ',' << percentile(500) << ',' << percentile(990) << ','
+              << percentile(999) << ',' << m.memory.orders / cfg.orders << ','
+              << m.memory.levels / cfg.orders << ',' << m.memory.id_index << ','
               << m.memory.dense_index << ',' << m.memory.sparse_index << ',' << m.memory.total();
     for (const auto count : events) {
         std::cout << ',';
@@ -147,7 +169,8 @@ void run(const options& cfg) {
             std::cout << count;
         }
     }
-    std::cout << ',' << throughput.hash << '\n';
+    std::cout << ',' << throughput.fills << ',' << throughput.live << ',' << throughput.hash
+              << '\n';
 }
 
 template <class Price, class Quantity, mazesoba::tree_kind Tree, mazesoba::id_index_kind Ids>
@@ -194,6 +217,7 @@ unsigned parse_number(std::string_view value) {
 int main_impl(int argc, char** argv) {
     options cfg;
     bool explicit_width = false;
+    bool generated = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg(argv[i]);
         const auto eq = arg.find('=');
@@ -204,18 +228,28 @@ int main_impl(int argc, char** argv) {
                          "[--tree=bplus|btree] [--hybrid=auto|on|off] [--prefetch=0..511] "
                          "[--ids=linear|grouped] "
                          "[--hit=0..100] [--bits=64/64|64/128|128/64|128/128] "
-                         "[--workload=churn|post|cancel|partial|fill|sweep]\n";
+                         "[--workload=churn|post|cancel|partial|fill|sweep] [--maker=ask|bid]\n"
+                         "Use --trace=FILE [--start=N] in place of generator options.\n";
             return 0;
         } else if (arg == "--perf") {
             cfg.perf = true;
-        } else if (eq == arg.npos) {
+        } else if (eq == arg.npos || value.empty()) {
             throw std::invalid_argument("expected --option=value");
         } else if (name == "--orders") {
             cfg.orders = parse_number(value);
         } else if (name == "--ops") {
             cfg.ops = parse_number(value);
+            generated = true;
         } else if (name == "--hit") {
             cfg.hit = parse_number(value);
+            generated = true;
+        } else if (name == "--trace") {
+            cfg.trace_path = value;
+        } else if (name == "--start") {
+            cfg.dense_start = value;
+        } else if (name == "--maker") {
+            cfg.maker = value;
+            generated = true;
         } else if (name == "--prefetch") {
             cfg.prefetch = parse_number(value);
             if (cfg.prefetch >= batch_size) {
@@ -232,6 +266,7 @@ int main_impl(int argc, char** argv) {
             cfg.hybrid = value;
         } else if (name == "--workload") {
             cfg.workload = value;
+            generated = true;
         } else if (name == "--bits") {
             cfg.bits = value;
         } else if (name == "--cpu") {
@@ -252,14 +287,39 @@ int main_impl(int argc, char** argv) {
     } else if (cfg.hybrid != "on" && cfg.hybrid != "auto") {
         throw std::invalid_argument("invalid --hybrid");
     }
-    if (cfg.orders < batch_size * sweep_size || cfg.ops == 0 || cfg.ops % batch_size ||
-        cfg.hit > 100 || cfg.width > center * 2) {
-        throw std::invalid_argument("need >=4096 orders, a positive multiple of 512 ops, "
-                                    "0..100 hit and width <= 2^31");
-    }
-    if (cfg.workload != "churn" && cfg.workload != "post" && cfg.workload != "cancel" &&
-        cfg.workload != "partial" && cfg.workload != "fill" && cfg.workload != "sweep") {
-        throw std::invalid_argument("unknown workload");
+    if (!cfg.trace_path.empty()) {
+        if (generated || !cfg.orders) {
+            throw std::invalid_argument(
+                "traces require positive capacity and no generator options");
+        }
+        cfg.workload = "trace";
+        if (!explicit_width) {
+            cfg.width = 0;
+        }
+        if (cfg.dense_start.empty()) {
+            cfg.dense_start = "0";
+        } else if (!cfg.width) {
+            throw std::invalid_argument("--start requires a nonempty dense range");
+        }
+    } else {
+        if (!cfg.dense_start.empty()) {
+            throw std::invalid_argument("--start requires --trace");
+        }
+        if (cfg.orders < batch_size * sweep_size || cfg.ops == 0 || cfg.ops % batch_size ||
+            cfg.hit > 100 || cfg.width > center * 2) {
+            throw std::invalid_argument("need >=4096 orders, a positive multiple of 512 ops, "
+                                        "0..100 hit and width <= 2^31");
+        }
+        if (cfg.workload == "partial" || cfg.workload == "fill" || cfg.workload == "sweep") {
+            if (cfg.maker.empty()) {
+                cfg.maker = "ask";
+            } else if (cfg.maker != "ask" && cfg.maker != "bid") {
+                throw std::invalid_argument("invalid --maker");
+            }
+        } else if (!cfg.maker.empty() || (cfg.workload != "churn" && cfg.workload != "post" &&
+                                          cfg.workload != "cancel")) {
+            throw std::invalid_argument("unknown workload or inapplicable --maker");
+        }
     }
 
     cfg.cpu = pin_cpu(cfg.cpu);
