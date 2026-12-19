@@ -25,6 +25,7 @@ Keep Lean outside the library and the matching path.
 | 4 | 2, 3 | Prove bounded arithmetic and equivalence on common inputs for all four width pairs. Close the first milestone. |
 | 5 | 4 | Prove a Lean model of the default storage and control flow refines `step`. |
 | 6 | 5 | Discharge the same contracts for the alternative indexes and SIMD algorithms. |
+| [7](#phase-7-model-simd-intrinsics) | 6 | [TODO](../TODO.md#lean-verification) — Prove that SIMD intrinsic sequences refine the phase 6 lane models. |
 
 Phases 0-4 establish the rules. Phases 5-6 establish properties of explicit Lean
 models of the algorithms. Differential tests check the shipped C++ against these
@@ -295,6 +296,24 @@ Close each policy with `exec_refines_step` and `restore_refines`. Derive
 cross-policy restart equivalence by composing two simulations through the
 same logical snapshot. No pairwise proof between every pair of trees, ID
 tables and CPU targets is needed.
+
+## Phase 7. Model SIMD intrinsics
+
+**Planned.** Define executable Lean primitives for the x86 and Arm SIMD
+operations used by the engine. Specify register widths, lane order, signed
+comparisons, mask bits and which memory locations each load or store accesses.
+Start with `_mm512_cmpge_epu64_mask`, `_mm256_blend_epi32` and
+`_mm512_mask_storeu_epi64`.
+
+Compose the primitives in the order used by the C++ kernels and prove
+agreement with the [phase 6 models](lean-storage-verification.md#simd-and-ready-spans).
+Cover overlapping loads and stale lanes in node search, key and slot pairing
+in masked shifts, exclusion of counter bytes in tag masks and per-lane
+equality with `mix_id` in ready batches.
+
+Add the refinement theorems to the [audit](../lean/Audit.lean) and compare
+the executable models with native C++ kernels on boundary cases. Document
+the assumptions about intrinsic semantics and compiler lowering.
 
 ## Acceptance and maintenance
 
