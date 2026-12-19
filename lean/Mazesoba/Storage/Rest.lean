@@ -78,8 +78,9 @@ def rest (cfg : Config) (b : Impl p cfg.priceWidth) (d : Side) (o : Order) (addr
       if addr ∈ b.ids.map Id.Cell.addr then none else
       let lane : Lane p cfg.priceWidth :=
         ⟨Item.link d ⟨slot, o⟩ (b.lane d).items, level.index, level.top⟩
-      Impl.checked cfg (Impl.combine d lane (b.lane d.flip) orders level.pool
-        (Id.insert b.ids addr o.id slot))
+      (Id.Fields.reserve p.ids cfg.capacity b.fields ⟨addr, o.id, slot⟩).bind fun fields =>
+        Impl.checked cfg (Impl.combine d lane (b.lane d.flip) orders level.pool
+          (Id.insert b.ids addr o.id slot) fields)
 
 theorem rest_ok (r : Rep cfg b s) (clear : ∀ y ∈ s.side d.flip, before d o.price y.price = false)
     (valid : o.Valid cfg) (fresh : o.id ∉ s.ids) (room : s.size < cfg.capacity)
@@ -96,7 +97,12 @@ theorem rest_ok (r : Rep cfg b s) (clear : ∀ y ∈ s.side d.flip, before d o.p
     (by rw [List.length_map, r.item_count]; exact room)
   let item : Item := ⟨slot, o⟩
   let lane : Lane p cfg.priceWidth := ⟨Item.link d item (b.lane d).items, level.index, level.top⟩
-  let new := Impl.combine d lane (b.lane d.flip) orders level.pool (Id.insert b.ids addr o.id slot)
+  have unused : slot ∉ b.ids.map Id.Cell.slot := fun mem => free ((r.slots d).mem_iff.mp mem)
+  have space : b.ids.length < cfg.capacity := by rw [r.id_size]; exact room
+  obtain ⟨fields, write, maintained⟩ := Id.Fields.reserve_ok (x := ⟨addr, o.id, slot⟩)
+    r.fields r.cfgOK.2.2.2 space v.inside unused
+  let new := Impl.combine d lane (b.lane d.flip) orders level.pool
+    (Id.insert b.ids addr o.id slot) fields
   have view : View d lane (enqueue d o (s.side d)) := by
     refine ⟨?_, ok.valid, ?_, ok.cache⟩
     · dsimp only [lane]
@@ -107,14 +113,13 @@ theorem rest_ok (r : Rep cfg b s) (clear : ∀ y ∈ s.side d.flip, before d o.p
       have perm := (enqueue_perm d o (s.side d)).map (fun a => a.price.val)
       rw [← perm.mem_iff, List.map_cons, List.mem_cons]
   have perm := (Item.link_perm d item (b.lane d).items).append_right (b.lane d.flip).items
-  have indexed := r.ids.insert v (fun mem => fresh (r.keys.mem_iff.mp mem))
-    (fun mem => free ((r.slots d).mem_iff.mp mem)) (by rw [r.id_size]; exact room)
+  have indexed := r.ids.insert v (fun mem => fresh (r.keys.mem_iff.mp mem)) unused space
   have rep : Rep cfg new (orient d (enqueue d o (s.side d)) (s.side d.flip)) := by
     exact assemble r.policy good.wf (by rw [own_side]; exact view) (by rw [opp_side]; exact r.lane _)
-      (pool.perm (perm.map Item.slot)) ok.pool indexed
+      (pool.perm (perm.map Item.slot)) ok.pool indexed maintained
       (((r.table d).cons item.binding).trans (perm.map Item.binding))
   refine ⟨new, ?_, rep⟩
-  simp only [rest, create, alloc, if_neg v.free]
+  simp only [rest, create, alloc, if_neg v.free, write, Option.some_bind]
   exact rep.checked
 
 end Mazesoba.Storage

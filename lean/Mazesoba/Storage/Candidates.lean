@@ -1,20 +1,19 @@
-import Mazesoba.Storage.Tags
+import Mazesoba.Storage.BitScan
 
 /-! Probe a group by increasing set-bit index and compare the full ID
 or the known maker slot. Counter bytes are visible to the vector load. -/
 
 namespace Mazesoba.Storage.Id
 
-variable {m : Maker} {n g i hash : Nat} {xs : Table} {x : Cell} {check : Cell → Bool}
+variable {m : Maker} {n g i hash count : Nat} {xs : Table} {x : Cell} {check : Cell → Bool}
 
-def bytes (m : Maker) (n : Nat) (xs : Table) (g : Nat) :=
-  let count := overflow (.grouped m) n xs g
+def bytes (m : Maker) (n : Nat) (xs : Table) (g count : Nat) :=
   bytesAt (.grouped m) n xs g (fun j => (count >>> (8*j)) % 256)
 
-def hitMask (t : Target) (m : Maker) (n : Nat) (xs : Table) (g hash : Nat) :=
-  tagMask t (bytes m n xs g) (tag (.grouped m) n hash g)
+def hitMask (t : Target) (m : Maker) (n : Nat) (xs : Table) (g hash count : Nat) :=
+  tagMask t (bytes m n xs g count) (tag (.grouped m) n hash g)
 
-theorem active_lane {t : Target} (set : (hitMask t m n xs g hash).testBit i = true) :
+theorem active_lane {t : Target} (set : (hitMask t m n xs g hash count).testBit i = true) :
     i < 12 ∧ ∃ c ∈ xs, c.addr = ⟨g,i⟩ ∧ byAddr xs ⟨g,i⟩ = some c := by
   have ⟨lt, eq⟩ := (tagMask_iff ..).mp set
   refine ⟨lt, ?_⟩
@@ -30,16 +29,32 @@ theorem active_lane {t : Target} (set : (hitMask t m n xs g hash).testBit i = tr
 def testLane (xs : Table) (g mask : Nat) (check : Cell → Bool) (i : Nat) :=
   if mask.testBit i then (byAddr xs ⟨g,i⟩).filter check else none
 
-def scanGroup (t : Target) (m : Maker) (n : Nat) (xs : Table) (hash g : Nat)
+def scanGroup (t : Target) (m : Maker) (n : Nat) (xs : Table) (hash g count : Nat)
     (check : Cell → Bool) :=
-  let hits := hitMask t m n xs g hash
-  (List.range 12).findSome? (testLane xs g hits check)
+  let hits := hitMask t m n xs g hash count
+  (lanes hits 12).findSome? (testLane xs g hits check)
+
+private theorem scan_order (t : Target) (m : Maker) (n : Nat) (xs : Table)
+    (hash g count : Nat) (check : Cell → Bool) :
+    scanGroup t m n xs hash g count check =
+      (List.range 12).findSome? (testLane xs g (hitMask t m n xs g hash count) check) := by
+  have filter (mask : Nat) (is : List Nat) :
+      (is.filter mask.testBit).findSome? (testLane xs g mask check) =
+        is.findSome? (testLane xs g mask check) := by
+    induction is with
+    | nil => rfl
+    | cons i is ih =>
+      rw [List.filter_cons, List.findSome?_cons]
+      split
+      · rw [List.findSome?_cons, ih]
+      next no => simp only [testLane, if_neg no] at *; exact ih
+  simp only [scanGroup, hitMask, lanes_ok, filter]
 
 theorem selected (h : Sane (.grouped m) n xs) (t : Target) :
-    testLane xs g (hitMask t m n xs g hash) check i = some x ↔
+    testLane xs g (hitMask t m n xs g hash count) check i = some x ↔
       x ∈ xs ∧ x.addr = ⟨g,i⟩ ∧ candidate (.grouped m) n hash g check x = true := by
   have matchTag (mem : x ∈ xs) (addr : x.addr = ⟨g,i⟩) :
-      (hitMask t m n xs g hash).testBit i = true ↔
+      (hitMask t m n xs g hash count).testBit i = true ↔
       tag (.grouped m) n (mixId x.key) g = tag (.grouped m) n hash g := by
     obtain ⟨rfl,rfl⟩ : x.addr.group = g ∧ x.addr.lane = i :=
       ⟨congrArg Addr.group addr, congrArg Addr.lane addr⟩
@@ -66,16 +81,18 @@ theorem selected (h : Sane (.grouped m) n xs) (t : Target) :
 
 theorem scan_equiv (h : Sane (.grouped m) n xs) (t : Target)
     (unique : ∀ a ∈ xs, ∀ b ∈ xs, check a = true → check b = true → a = b) :
-    scanGroup t m n xs hash g check =
+    scanGroup t m n xs hash g count check =
       xs.find? (candidate (.grouped m) n hash g check) := by
-  cases result : scanGroup t m n xs hash g check with
+  rw [scan_order]
+  cases result : (List.range 12).findSome? (testLane xs g
+      (hitMask t m n xs g hash count) check) with
   | none =>
     symm
     apply List.find?_eq_none.mpr
     intro x mem ok
     have eq := ok
     simp only [candidate, Bool.and_eq_true, beq_iff_eq] at eq
-    have present := (selected (g := g) (hash := hash) (check := check) (i := x.addr.lane)
+    have present := (selected (g := g) (hash := hash) (check := check) (i := x.addr.lane) (count := count)
       h t).mpr ⟨mem, by rw [← eq.1.1], ok⟩
     have nil := List.findSome?_eq_none_iff.mp result x.addr.lane
       (List.mem_range.mpr (h.inside _ mem).2)
@@ -91,23 +108,24 @@ theorem scan_equiv (h : Sane (.grouped m) n xs) (t : Target)
       simp only [candidate, Bool.and_eq_true] at ok yes
       exact congrArg some (unique x mem y (List.mem_of_find?_eq_some found) ok.2 yes.2)
 
-def freeLane (t : Target) (m : Maker) (n : Nat) (xs : Table) (g : Nat) :=
-  let free := tagMask t (bytes m n xs g) 0
-  ((List.range 12).find? (fun i => free.testBit i)).map (Addr.mk g)
+def freeLane (t : Target) (m : Maker) (n : Nat) (xs : Table) (g count : Nat) :=
+  let free := tagMask t (bytes m n xs g count) 0
+  (firstLane free).map (Addr.mk g)
 
-theorem free_equiv (t : Target) (m : Maker) (n : Nat) (xs : Table) (g : Nat) :
-    freeLane t m n xs g = vacancyAt (.grouped m) xs g := by
+theorem free_equiv (t : Target) (m : Maker) (n : Nat) (xs : Table) (g count : Nat) :
+    freeLane t m n xs g count = vacancyAt (.grouped m) xs g := by
   have same (is : List Nat) (inside : ∀ i ∈ is, i < 12) :
-      is.find? (fun i => (tagMask t (bytes m n xs g) 0).testBit i) =
+      is.find? (fun i => (tagMask t (bytes m n xs g count) 0).testBit i) =
         is.find? (fun i => !xs.any (fun x => x.addr == ⟨g,i⟩)) := by
     induction is with
     | nil => rfl
     | cons a as' ih =>
-      have head : (tagMask t (bytes m n xs g) 0).testBit a =
+      have head : (tagMask t (bytes m n xs g count) 0).testBit a =
           (!xs.any (fun x => x.addr == ⟨g,a⟩)) := by
         apply Bool.eq_iff_iff.mpr
         simp [bytes, zero_tag, inside a (by simp)]
       rw [List.find?_cons, List.find?_cons, head, ih (fun i hi => inside i (by simp [hi]))]
+  simp only [freeLane, first_lane]
   exact congrArg (Option.map (Addr.mk g)) (same (List.range 12) (fun i hi => List.mem_range.mp hi))
 
 end Mazesoba.Storage.Id

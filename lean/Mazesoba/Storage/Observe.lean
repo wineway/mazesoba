@@ -1,5 +1,4 @@
 import Mazesoba.Storage.Queues
-import Mazesoba.Storage.Lookup
 
 namespace Mazesoba.Storage
 
@@ -17,7 +16,7 @@ def readSlot (b : Impl p w) (slot : Nat) : Option (Side × Item) :=
 /-- A missing level or invalid slot is a fault (outer none). An unknown
 ID is a successful query returning the inner none. -/
 def find (cfg : Config) (b : Impl p cfg.priceWidth) (id : Nat) : Option (Option Entry) :=
-  match Id.lookupWith p cfg.capacity b.ids id (mixId id) with
+  match Id.lookupUsing b.fields.count p cfg.capacity b.ids id (mixId id) with
   | none => none
   | some (.miss _) => some none
   | some (.hit cell) =>
@@ -84,7 +83,7 @@ theorem find_ok (r : Rep cfg b s) (id : Nat) : Impl.find cfg b id = some (s.find
       have unique := ((wf_iff_layout ..).mp r.wf).1.unique
       rw [idEq]
       exact find_key unique (entry_mem r present)
-    rw [Impl.find, Id.ordinary r.ids, hit, result]
+    rw [Impl.find, Id.Fields.ordinary r.fields r.ids, hit, result]
     simp only [slot, read_slot r present, whereAt, (r.level_safe level).1, if_true, idEq, eq]
     rfl
   · obtain ⟨a, miss, _⟩ := r.fresh live
@@ -92,7 +91,7 @@ theorem find_ok (r : Rep cfg b s) (id : Nat) : Impl.find cfg b id = some (s.find
       apply List.find?_eq_none.mpr
       intro e mem eq
       exact live ((entry_ids s) ▸ (List.mem_map.mpr ⟨e, mem, eq_of_beq eq⟩))
-    simp [Impl.find, Id.ordinary r.ids, miss, result]
+    simp [Impl.find, Id.Fields.ordinary r.fields r.ids, miss, result]
 
 structure Observes (cfg : Config) {p : Policy} (b : Impl p cfg.priceWidth) (s : Book) : Prop where
   size : b.orders.size = s.size

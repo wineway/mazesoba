@@ -43,7 +43,7 @@ def execHash (cfg : Config) (b : Impl p cfg.priceWidth) (c : Command) (hash : Na
       if e.order.price.val = 0 then done (b, status .invalid_price)
       else if e.order.qty.val = 0 then done (b, status .invalid_quantity)
       else
-        match Id.lookupWith p cfg.capacity b.ids e.order.id hash with
+        match Id.lookupUsing b.fields.count p cfg.capacity b.ids e.order.id hash with
         | none => fault
         | some (.hit _) => done (b, status .duplicate_id)
         | some (.miss addr) => execute cfg b d e.order addr
@@ -63,7 +63,7 @@ theorem exec_refines_step (r : Rep cfg b s) (fits : Fits cfg c) :
     simp only [exec, execHash, commandId, applied, step, cancel]
     split <;> rfl
   | limit e =>
-    simp only [exec, execHash, step, commandId, Id.lookup_equiv r.ids]
+    simp only [exec, execHash, step, commandId, Id.Fields.lookup_ok r.fields r.ids]
     cases direction e.side with
     | none => exact ⟨b, rfl, r⟩
     | some d =>

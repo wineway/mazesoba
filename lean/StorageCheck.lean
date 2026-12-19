@@ -53,7 +53,7 @@ def treeStep {p : Policy} {w : Width} (z : Sparse p w) (fields : List String) :
 def bucket (p : IdPolicy) (a : Id.Addr) :=
   if p = .linear then a.group else a.code
 
-def checkHints (p : Policy) (n : Nat) (xs : Id.Table) (x : Id.Cell)
+def checkHints (p : Policy) (n : Nat) (xs : Id.Table) (saved : Id.Fields) (x : Id.Cell)
     (fields : List String) : Check Unit := do
   if p.ids = .linear then
     unless fields = [] do throw "unexpected linear hint"
@@ -66,9 +66,12 @@ def checkHints (p : Policy) (n : Nat) (xs : Id.Table) (x : Id.Cell)
       | .homeLane => number lane
       | _ => pure 0
     unless Id.makerHint policy.ids n xs x.slot = hint do throw "stored maker hint mismatch"
-    unless Id.makerWith policy n xs x.key x.slot hint = some x do throw "maker lookup mismatch"
+    if policy.ids = p.ids && saved.saved x.slot != hint then throw "unmaintained maker hint"
+    unless Id.makerUsing saved.count policy n xs x.key x.slot hint = some x do
+      throw "maker lookup mismatch"
 
-def idStep (p : Policy) (n : Nat) (xs : Id.Table) (fields : List String) : Check Id.Table := do
+def idStep (p : Policy) (n : Nat) (xs : Id.Table) (saved : Id.Fields) (fields : List String) :
+    Check (Id.Table × Id.Fields) := do
   let op :: key :: slot :: bucketCode :: hash :: hints := fields | throw "malformed ID operation"
   let id ← number key
   let pos ← number slot
@@ -76,23 +79,25 @@ def idStep (p : Policy) (n : Nat) (xs : Id.Table) (fields : List String) : Check
   unless mixId id = (← number hash) do throw "mix_id mismatch"
   let some loc := Id.lookup p.ids n xs id | throw "scalar ID lookup fault"
   for target in [Target.scalar, .avx2, .avx512, .neon] do
-    unless Id.lookupWith {p with search := target} n xs id (mixId id) = some loc do
+    unless Id.lookupUsing saved.count {p with search := target} n xs id (mixId id) = some loc do
       throw "group mask mismatch"
   match loc with
   | .miss a =>
     unless bucket p.ids a = want do throw "vacant bucket mismatch"
-    if op == "Q" && pos == sentinel && hints.isEmpty then return xs
+    if op == "Q" && pos == sentinel && hints.isEmpty then return (xs, saved)
     unless op == "I" && pos < n do throw "unexpected ID miss"
     let out := Id.insert xs a id pos
-    checkHints p n out ⟨a, id, pos⟩ hints
-    return out
+    let some next := Id.Fields.reserve p.ids n saved ⟨a, id, pos⟩ | throw "increment fault"
+    checkHints p n out next ⟨a, id, pos⟩ hints
+    return (out, next)
   | .hit x =>
     unless bucket p.ids x.addr = want && x.slot = pos do throw "live bucket mismatch"
-    checkHints p n xs x hints
-    if op == "Q" then return xs
+    checkHints p n xs saved x hints
+    if op == "Q" then return (xs, saved)
     unless op == "E" do throw "unexpected ID hit"
     let some out := Id.erase p.ids n xs x | throw "ID erase fault"
-    return out
+    let some next := Id.Fields.release p.ids n saved x | throw "decrement fault"
+    return (out, next)
 
 def bitmapStep (width : Nat) (xs : List Nat) (fields : List String) : Check (List Nat) := do
   let [op, index, lo, hi] := fields | throw "malformed bitmap operation"
@@ -122,7 +127,7 @@ def bitmapStep (width : Nat) (xs : List Nat) (fields : List String) : Check (Lis
 inductive Fixture where
   | start
   | tree (p : Policy) (w : Width) (z : Sparse p w) (deep splitHit : Bool)
-  | ids (p : Policy) (n : Nat) (xs : Id.Table)
+  | ids (p : Policy) (n : Nat) (xs : Id.Table) (stored : Id.Fields)
   | bits (width : Nat) (xs : List Nat)
 
 def finishCase (state : Fixture) : Check Unit := do
@@ -131,7 +136,7 @@ def finishCase (state : Fixture) : Check Unit := do
   | .tree _ _ z deep splitHit =>
     unless deep && splitHit && z.rows.isEmpty && z.root.nodes == 0 do
       throw "missing multilevel tree, hit split or root contraction"
-  | .ids _ _ xs => unless xs.isEmpty do throw "live IDs at end of case"
+  | .ids _ _ xs _ => unless xs.isEmpty do throw "live IDs at end of case"
   | .bits _ xs => unless xs.isEmpty do throw "occupied bits at end of case"
 
 def advance (state : Fixture) (tokens : List String) : Check Fixture := do
@@ -155,7 +160,7 @@ def advance (state : Fixture) (tokens : List String) : Check Fixture := do
       | "linear" => pure IdPolicy.linear
       | "grouped" => pure (IdPolicy.grouped Maker.bucket)
       | _ => throw "invalid ID policy"
-    return .ids {ids, search := .neon} (← number capacity) []
+    return .ids {ids, search := .neon} (← number capacity) [] .clear
   | ["B", width] =>
     finishCase state
     return .bits (← number width) []
@@ -166,7 +171,12 @@ def advance (state : Fixture) (tokens : List String) : Check Fixture := do
       let out ← treeStep z tokens
       return .tree p w out (deep || out.root.height ≥ 2)
         (hit || (tokens.head? == some "H" && z.root.nodes < out.root.nodes))
-    | .ids p n xs => return .ids p n (← idStep p n xs tokens)
+    | .ids p n xs stored =>
+      let (out, next) ← idStep p n xs stored tokens
+      if p.ids ≠ .linear then
+        for g in [:p.ids.groups n] do
+          unless next.count g = Id.overflow p.ids n out g do throw "group counter mismatch"
+      return .ids p n out next
     | .bits width xs => return .bits width (← bitmapStep width xs tokens)
 
 def checkFile (path : String) : IO Unit := do

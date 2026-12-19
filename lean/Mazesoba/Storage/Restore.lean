@@ -13,7 +13,7 @@ def loadEntry (cfg : Config) (b : Impl p cfg.priceWidth) (prev : Option Entry) (
     else if follows prev d e.order = false then some (.error .invalid_ordering)
     else if spreadCheck (b.best .buy) d e.order = false then some (.error .crossed_book)
     else
-      match Id.lookupWith p cfg.capacity b.ids e.order.id (mixId e.order.id) with
+      match Id.lookupUsing b.fields.count p cfg.capacity b.ids e.order.id (mixId e.order.id) with
       | none => none
       | some (.hit _) => some (.error .duplicate_id)
       | some (.miss a) => (rest cfg b d e.order a).map Except.ok
@@ -32,7 +32,7 @@ theorem load_entry_ok (r : Rep cfg b s) (room : s.size < cfg.capacity) (e : Entr
     subst byte
     by_cases valid : o.Valid cfg
     · simp only [loadEntry, checkEntry, direction_byte, valid, not_true_eq_false, if_false,
-        previous_ok r.wf, Id.ordinary r.ids]
+        previous_ok r.wf, Id.Fields.ordinary r.fields r.ids]
       cases ordered : inSequence s d o with
       | false => rfl
       | true =>

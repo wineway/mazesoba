@@ -45,8 +45,8 @@ theorem peek_head (r : Rep cfg b s) (head : s.side d = m :: ms) :
     simp [Impl.peek, cache, (r.level_safe live).1, Lane.queue, eq, same, (r.no_dangling mem).1]
 
 def removeMaker (cfg : Config) (b : Impl p cfg.priceWidth) (d : Side) (x : Item) :=
-  let hint := Id.makerHint p.ids cfg.capacity b.ids x.slot
-  (Id.makerWith p cfg.capacity b.ids x.order.id x.slot hint).bind
+  let hint := b.fields.saved x.slot
+  (Id.makerUsing b.fields.count p cfg.capacity b.ids x.order.id x.slot hint).bind
     (fun cell => remove cfg b d x cell)
 
 theorem maker_removed (r : Rep cfg b s) (head : s.side d = m :: ms)
@@ -55,13 +55,13 @@ theorem maker_removed (r : Rep cfg b s) (head : s.side d = m :: ms)
       (p.ids ≠ .linear → out.ids ⊆ b.ids) := by
   have mem := List.mem_of_mem_head? live
   obtain ⟨c, exists', link⟩ := r.linked mem
-  have hit := Id.maker_ok r.ids r.cfgOK.2.2.1 r.cfgOK.2.2.2 exists'
+  have hit := Id.Fields.maker_ok r.fields r.ids r.cfgOK.2.2.1 r.cfgOK.2.2.2 exists'
   have key : c.key = x.order.id := congrArg Binding.id link
   have slot : c.slot = x.slot := congrArg Binding.slot link
   rw [key, slot] at hit
   obtain ⟨out, done, valid, stable⟩ := remove_ok r mem exists' link
   rw [order, erase_head r.wf head] at valid
-  exact ⟨out, by simp [removeMaker, Id.maker_equiv r.ids, hit, done], valid, stable⟩
+  exact ⟨out, by simp [removeMaker, hit, done], valid, stable⟩
 
 /-- A partial fill writes only the head quantity. No link, slot, hint or
 cached level changes. -/
@@ -70,7 +70,7 @@ def reduceHead (b : Impl p w) (d : Side) (x : Item) (q : Nat) : Option (Impl p w
   if a.items.head? ≠ some x then none else
   let y : Item := { x with order := {x.order with qty := ⟨q⟩} }
   let front := {a with items := y :: a.items.tail}
-  some (Impl.combine d front (b.lane d.flip) b.orders b.levels b.ids)
+  some (Impl.combine d front (b.lane d.flip) b.orders b.levels b.ids b.fields)
 
 theorem head_reduced (r : Rep cfg b s) (head : s.side d = m :: ms)
     (live : (b.lane d).items.head? = some x) (order : x.order = m)
@@ -84,7 +84,7 @@ theorem head_reduced (r : Rep cfg b s) (head : s.side d = m :: ms)
   rw [items, head, List.map_cons, List.cons.injEq] at decoded
   let y : Item := { x with order := {x.order with qty := ⟨q⟩} }
   let a := {b.lane d with items := y :: xs}
-  let out := Impl.combine d a (b.lane d.flip) b.orders b.levels b.ids
+  let out := Impl.combine d a (b.lane d.flip) b.orders b.levels b.ids b.fields
   have wf : WF cfg (orient d ({m with qty := ⟨q⟩} :: ms) (s.side d.flip)) := by
     have old := (r.wf.sides d).flip
     rw [head] at old
@@ -97,7 +97,7 @@ theorem head_reduced (r : Rep cfg b s) (head : s.side d = m :: ms)
   refine ⟨out, ?_, ?_, ?_⟩
   · simp [reduceHead, live, items, out, a, y, Impl.combine]
   · refine assemble r.policy wf ?_ (by rw [opp_side]; exact r.lane d.flip)
-      slots (r.levels d) r.ids indexed
+      slots (r.levels d) r.ids r.fields indexed
     rw [own_side]
     refine ⟨?_, v.index, ?_, v.cache⟩
     · simp [a, y, order, decoded.2]

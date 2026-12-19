@@ -32,7 +32,11 @@ def testCase (cfg : Config) (p : Policy) (batch : Batch) : Test Unit := do
   unless Impl.snapshot cfg next = some snap do throw "policy migration mismatch"
   let atId := fun i : Nat => colliders[i]?.getD 0
   if p.ids ≠ .linear then
-    unless Id.overflow p.ids cfg.capacity next.ids 3 = 4 do throw "missing wrapped displacements"
+    unless next.fields.count 3 = 4 && Id.overflow p.ids cfg.capacity next.ids 3 = 4 do
+      throw "missing wrapped displacements"
+    for x in next.ids do
+      unless next.fields.saved x.slot = Id.hint p.ids cfg.capacity x do
+        throw "restored maker hint mismatch"
   let suffix := [
     order (atId 16) .buy (center - 81) lot,
     .cancel (atId 0),
@@ -50,6 +54,9 @@ def testCase (cfg : Config) (p : Policy) (batch : Batch) : Test Unit := do
       Impl.snapshot cfg out = some (capture cfg expected.1) do throw "policy trace mismatch"
   unless out.orders.size == 0 && out.levels.size == 0 && out.ids.isEmpty && out.nodeCount == 0 do
     throw "unreleased resources"
+  if p.ids ≠ .linear then
+    for g in [:p.ids.groups cfg.capacity] do
+      unless out.fields.count g = 0 do throw "stale overflow count"
 
 def matrix : Test Nat := do
   unless colliders.length = 20 do throw "short collision stream"
@@ -80,6 +87,11 @@ def large : Test Unit := do
   let high := 2^64 - 1
   unless mixId id = 2^32 && IdPolicy.linear.groups sentinel = 2^33 do
     throw "missing extra home bit"
+  -- A hole just before the 33-bit home must stay empty. A truncated
+  -- saved hash would move this entry, breaking the next lookup.
+  let cell : Id.Cell := ⟨⟨2^32, 0⟩, id, 1⟩
+  unless Id.Linear.shift sentinel [cell] (2^32-1) (2^32) 2 = some [cell] do
+    throw "backward shift lost the 33rd home bit"
   unless (IdPolicy.grouped .bucket).home sentinel high ≥ 2^20 do
     throw "test bucket fits the hint"
   let rows := [order 0 .sell start 1, order id .sell (start+1) 2,
@@ -111,6 +123,21 @@ def faults : Test Unit := do
   let dangling := {live with levels := Pool.clear}
   unless dangling.visit.isNone && (exec cfg dangling (order 1 .buy 10 1)).answer.isNone do
     throw "dangling level was read"
+  let grouped : Policy := {ids := .grouped .bucket}
+  let some (maker, _) := (exec cfg (.init grouped _) (order 0 .sell 10 1)).answer
+    | throw "hint setup"
+  let saved := Id.Counters.write maker.fields.saved 0 11
+  let stale := {maker with fields := {maker.fields with saved}}
+  unless (exec cfg stale (order 1 .buy 10 1)).answer.isNone do
+    throw "corrupt maker hint was ignored"
+  let some (free, _) := (exec cfg stale (.cancel 0)).answer | throw "public lookup used a hint"
+  let some (reused, _) := (exec cfg free (order 2 .sell 10 1)).answer | throw "reuse setup"
+  unless reused.fields.saved 0 = 0 &&
+      (exec cfg reused (order 1 .buy 10 1)).answer.isSome do
+    throw "reused order inherited a stale hint"
+  let full := Id.Counters.write {} 3 sentinel
+  unless (Id.Counters.walk 4 0 true 4 3 full).isNone &&
+      (Id.Counters.walk 4 0 false 4 3 {}).isNone do throw "counter bounds"
   let cs := List.replicate 8 (Command.cancel 0)
   for schedule in [Schedule.block, .staggered] do
     let bad := oneBlock schedule cs (prepare {} cs) [] 1

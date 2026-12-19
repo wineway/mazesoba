@@ -53,12 +53,12 @@ def remove (cfg : Config) (b : Impl p cfg.priceWidth) (d : Side) (x : Item)
   match a.index.fetch x.key with
   | some (some row) =>
     let remaining := a.items.erase x
-    match Id.erase p.ids cfg.capacity b.ids cell, b.orders.release x.slot,
-        trim b d row remaining with
-    | some ids, some orders, some level =>
+    match Id.erase p.ids cfg.capacity b.ids cell, Id.Fields.release p.ids cfg.capacity b.fields cell,
+        b.orders.release x.slot, trim b d row remaining with
+    | some ids, some fields, some orders, some level =>
       let lane : Lane p cfg.priceWidth := ⟨remaining, level.index, level.top⟩
-      Impl.checked cfg (Impl.combine d lane (b.lane d.flip) orders level.pool ids)
-    | _, _, _ => none
+      Impl.checked cfg (Impl.combine d lane (b.lane d.flip) orders level.pool ids fields)
+    | _, _, _, _ => none
   | _ => none
 
 theorem remove_ok (r : Rep cfg b s) (live : x ∈ (b.lane d).items)
@@ -71,9 +71,11 @@ theorem remove_ok (r : Rep cfg b s) (live : x ∈ (b.lane d).items)
   obtain ⟨os, release, orders, _⟩ := Pool.release_ok (r.orders d) (List.mem_map_of_mem both)
   obtain ⟨ids, erase, idOK, perm, stable⟩ :=
     Id.erase_ok r.ids r.cfgOK.2.2.1 r.cfgOK.2.2.2 mem
+  obtain ⟨fields, write, maintained⟩ :=
+    Id.Fields.release_ok r.fields r.ids r.cfgOK.2.2.2 mem stable
   let remaining := (b.lane d).items.erase x
   let lane : Lane p cfg.priceWidth := ⟨remaining, level.index, level.top⟩
-  let out := Impl.combine d lane (b.lane d.flip) os level.pool ids
+  let out := Impl.combine d lane (b.lane d.flip) os level.pool ids fields
   have own : View d lane (eraseId x.order.id (s.side d)) := by
     refine ⟨detach r live, trimmed.valid, ?_, trimmed.cache⟩
     intro k
@@ -82,7 +84,7 @@ theorem remove_ok (r : Rep cfg b s) (live : x ∈ (b.lane d).items)
   have rep : Rep cfg out (s.erase x.order.id) := by
     rw [← map_erase (r.orders d).unique both, Impl.items, List.erase_append_left _ live] at orders
     refine assemble r.policy (erase_wf r.wf _) (by rw [erase_side]; exact own)
-      (by rw [erase_side, no_other r live]; exact r.lane _) orders trimmed.pool idOK ?_
+      (by rw [erase_side, no_other r live]; exact r.lane _) orders trimmed.pool idOK maintained ?_
     have eq := (((List.perm_cons_erase mem).symm.map Id.Cell.data).trans (r.table d)).trans
       ((List.perm_cons_erase both).map Item.binding)
     rw [List.map_cons, List.map_cons, link] at eq
@@ -91,7 +93,7 @@ theorem remove_ok (r : Rep cfg b s) (live : x ∈ (b.lane d).items)
     exact perm.trans rest
   refine ⟨out, ?_, rep, ?_⟩
   · simp only [remove, link, mem, ne_eq, not_true_eq_false, or_self, if_false,
-      found, erase, release, trimEq]
+      found, erase, write, release, trimEq]
     exact rep.checked
   · intro grouped
     have same : out.ids = ids := by unfold out; cases d <;> rfl
@@ -100,7 +102,7 @@ theorem remove_ok (r : Rep cfg b s) (live : x ∈ (b.lane d).items)
 
 def applyCancel (cfg : Config) (b : Impl p cfg.priceWidth) (id hash : Nat) :
     Option (Impl p cfg.priceWidth × Status) :=
-  match Id.lookupWith p cfg.capacity b.ids id hash with
+  match Id.lookupUsing b.fields.count p cfg.capacity b.ids id hash with
   | none => none
   | some (.miss _) => some (b, .unknown_id)
   | some (.hit c) =>
@@ -119,11 +121,11 @@ theorem apply_cancel (r : Rep cfg b s) (id : Nat) :
     have eq : id = x.order.id := key.symm.trans (congrArg Binding.id link)
     unfold Id.lookup at hit
     refine ⟨out, ?_, ?_⟩
-    · simp [applyCancel, Id.lookup_equiv r.ids, hit, slot, read_slot r hx, done, cancel, present, silent]
+    · simp [applyCancel, Id.Fields.lookup_ok r.fields r.ids, hit, slot, read_slot r hx, done, cancel, present, silent]
     · rw [cancel, if_pos present, eq]; exact valid
   · obtain ⟨addr, miss, _⟩ := r.fresh present
     unfold Id.lookup at miss
-    exact ⟨b, by simp [applyCancel, Id.lookup_equiv r.ids, miss, cancel, present, silent],
+    exact ⟨b, by simp [applyCancel, Id.Fields.lookup_ok r.fields r.ids, miss, cancel, present, silent],
       by simpa [cancel, present, silent] using r⟩
 
 end Mazesoba.Storage

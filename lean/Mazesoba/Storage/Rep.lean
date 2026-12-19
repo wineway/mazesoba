@@ -1,3 +1,4 @@
+import Mazesoba.Storage.IdState
 import Mazesoba.Storage.Links
 import Mazesoba.Storage.PriceEdit
 import Mazesoba.Proofs.Milestone
@@ -39,6 +40,7 @@ structure Impl (p : Policy) (w : Width) where
   orders : Pool
   levels : Pool
   ids : Id.Table
+  fields : Id.Fields
   deriving Repr
 
 variable {p : Policy} {w : Width} {cfg : Config} {s : Book} {d : Side} {xs : List Order}
@@ -50,10 +52,11 @@ def lane (b : Impl p w) : Side → Lane p w
   | .buy => b.bid
   | .sell => b.ask
 
-def combine (d : Side) (a other : Lane p w) (orders levels : Pool) (ids : Id.Table) : Impl p w :=
+def combine (d : Side) (a other : Lane p w) (orders levels : Pool) (ids : Id.Table)
+    (fields : Id.Fields) : Impl p w :=
   match d with
-  | .buy => ⟨a, other, orders, levels, ids⟩
-  | .sell => ⟨other, a, orders, levels, ids⟩
+  | .buy => ⟨a, other, orders, levels, ids, fields⟩
+  | .sell => ⟨other, a, orders, levels, ids, fields⟩
 
 def items (b : Impl p w) (d : Side) := (b.lane d).items ++ (b.lane d.flip).items
 def rows (b : Impl p w) (d : Side) := (b.lane d).index.rows ++ (b.lane d.flip).index.rows
@@ -64,13 +67,13 @@ def checked (cfg : Config) (b : Impl p cfg.priceWidth) :=
 
 def init (p : Policy) (w : Width) : Impl p w :=
   let side : Lane p w := ⟨[], .blank p w, none⟩
-  ⟨side, side, .clear, .clear, []⟩
+  ⟨side, side, .clear, .clear, [], .clear⟩
 
-@[simp] theorem lane_combine (d : Side) (a c : Lane p w) (os ls : Pool) (ids : Id.Table) :
-    (combine d a c os ls ids).lane d = a := by cases d <;> rfl
+@[simp] theorem lane_combine (d : Side) (a c : Lane p w) (os ls : Pool) (ids : Id.Table)
+    (fields : Id.Fields) : (combine d a c os ls ids fields).lane d = a := by cases d <;> rfl
 
-@[simp] theorem other_combine (d : Side) (a c : Lane p w) (os ls : Pool) (ids : Id.Table) :
-    (combine d a c os ls ids).lane d.flip = c := by cases d <;> rfl
+@[simp] theorem other_combine (d : Side) (a c : Lane p w) (os ls : Pool) (ids : Id.Table)
+    (fields : Id.Fields) : (combine d a c os ls ids fields).lane d.flip = c := by cases d <;> rfl
 
 end Impl
 
@@ -83,6 +86,7 @@ structure Rep (cfg : Config) {p : Policy} (b : Impl p cfg.priceWidth) (s : Book)
   orders : ∀ d, Pool.OK cfg.capacity b.orders ((b.items d).map Item.slot)
   levels : ∀ d, Pool.OK cfg.capacity b.levels ((b.rows d).map Row.slot)
   ids : Id.OK p.ids cfg.capacity b.ids
+  fields : Id.Fields.Coherent p.ids cfg.capacity b.ids b.fields
   table : ∀ d, (b.ids.map Id.Cell.data).Perm ((b.items d).map Item.binding)
 
 @[simp] theorem own_side (d : Side) (xs ys : List Order) :
@@ -92,13 +96,15 @@ structure Rep (cfg : Config) {p : Policy} (b : Impl p cfg.priceWidth) (s : Book)
     (orient d xs ys).side d.flip = ys := by cases d <;> rfl
 
 theorem assemble {a c : Lane p cfg.priceWidth} {os ls : Pool} {ids : Id.Table}
+    {fields : Id.Fields}
     (policy : p.OK cfg) (wf : WF cfg s)
     (front : View d a (s.side d)) (back : View d.flip c (s.side d.flip))
     (orders : Pool.OK cfg.capacity os ((a.items ++ c.items).map Item.slot))
     (levels : Pool.OK cfg.capacity ls ((a.index.rows ++ c.index.rows).map Row.slot))
     (index : Id.OK p.ids cfg.capacity ids)
+    (maintained : Id.Fields.Coherent p.ids cfg.capacity ids fields)
     (table : (ids.map Id.Cell.data).Perm ((a.items ++ c.items).map Item.binding)) :
-    Rep cfg (Impl.combine d a c os ls ids) s := by
+    Rep cfg (Impl.combine d a c os ls ids fields) s := by
   have ro := orders.perm (List.perm_append_comm.map Item.slot)
   have rl := levels.perm (List.perm_append_comm.map Row.slot)
   have rt := table.trans (List.perm_append_comm.map Item.binding)
@@ -116,6 +122,7 @@ theorem init_rep (policy : p.OK cfg) : Rep cfg (Impl.init p cfg.priceWidth) empt
   · intro d
     cases d <;> exact Pool.clear_ok _
   · exact Id.OK.empty ..
+  · exact Id.Fields.clear_ok ..
   · intro d
     cases d <;> exact .refl _
 
