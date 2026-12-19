@@ -1,0 +1,415 @@
+#pragma once
+
+#include <mazesoba/detail/id_index.hpp>
+#include <mazesoba/detail/price_index.hpp>
+#include <mazesoba/types.hpp>
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <functional>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <type_traits>
+#include <utility>
+
+namespace mazesoba {
+
+struct memory_usage {
+    std::size_t orders;
+    std::size_t levels;
+    std::size_t id_index;
+    std::size_t dense_index;
+    std::size_t sparse_index;
+
+    [[nodiscard]] std::size_t total() const noexcept {
+        return orders + levels + id_index + dense_index + sparse_index;
+    }
+};
+
+// Single-owner, single-instrument continuous limit order book. Resource
+// lifetime must cover the book. No allocation or suspension inside apply.
+template <unsigned PricePrecision, unsigned QuantityPrecision,
+          representation PriceRep = std::uint64_t, representation QuantityRep = std::uint64_t,
+          bool UseHybrid = true, tree_kind Tree = tree_kind::bplus>
+    requires(PricePrecision <= std::numeric_limits<PriceRep>::digits10 &&
+             QuantityPrecision <= std::numeric_limits<QuantityRep>::digits10 &&
+             (Tree == tree_kind::bplus || Tree == tree_kind::btree))
+class order_book : public book_types<PricePrecision, QuantityPrecision, PriceRep, QuantityRep> {
+    using types = book_types<PricePrecision, QuantityPrecision, PriceRep, QuantityRep>;
+    using index = detail::index;
+    static constexpr index none = detail::none;
+
+public:
+    static constexpr bool use_hybrid = UseHybrid;
+    static constexpr tree_kind sparse_tree = Tree;
+
+    using typename types::apply_result;
+    using typename types::command;
+    using typename types::config;
+    using typename types::limit_order;
+    using typename types::price;
+    using typename types::quantity;
+    using typename types::snapshot;
+    using typename types::trade;
+
+    explicit order_book(config options,
+                        std::pmr::memory_resource* resource = std::pmr::get_default_resource())
+        : order_book(validate(options, resource), resource, validated_tag{}) {}
+
+    order_book(const order_book&) = delete;
+    order_book& operator=(const order_book&) = delete;
+    order_book(order_book&&) = delete;
+    order_book& operator=(order_book&&) = delete;
+
+    [[nodiscard]] index size() const noexcept { return orders_.size(); }
+    [[nodiscard]] index capacity() const noexcept { return orders_.capacity(); }
+    [[nodiscard]] bool empty() const noexcept { return size() == 0; }
+
+    [[nodiscard]] std::optional<price> best_bid() const noexcept { return bid_.value(); }
+    [[nodiscard]] std::optional<price> best_ask() const noexcept { return ask_.value(); }
+
+    [[nodiscard]] std::optional<limit_order> find(order_id id) const noexcept {
+        const auto slot = ids_.lookup(id, orders_).slot;
+        if (slot == none) {
+            return std::nullopt;
+        }
+        const auto& order = orders_[slot];
+        const auto& level = levels_[order.level];
+        return limit_order{id, order.direction, level.limit.get(), order.remaining.get()};
+    }
+
+    [[nodiscard]] memory_usage memory() const noexcept {
+        return {orders_.bytes(), levels_.bytes(), ids_.bytes(), prices_.dense_bytes(),
+                prices_.tree_bytes()};
+    }
+
+    // Sink is synchronous and must not re-enter the book. A trade reference
+    // is valid only during its invocation.
+    template <class Sink = discard_trades>
+        requires std::is_nothrow_invocable_v<Sink&, const trade&>
+    [[nodiscard]] apply_result apply(const limit_order& order, Sink&& sink = {}) noexcept {
+        if (const auto code = validate_order(order); code != status::accepted) {
+            return {code};
+        }
+        const auto where = ids_.lookup(order.id, orders_);
+        if (where.slot != none) {
+            return {status::duplicate_id};
+        }
+        if (order.direction == side::buy) {
+            return execute<side::buy>(order, where, sink);
+        }
+        return execute<side::sell>(order, where, sink);
+    }
+
+    template <class Sink = discard_trades>
+    [[nodiscard]] apply_result apply(cancel_order cancel, Sink&& = {}) noexcept {
+        const auto where = ids_.lookup(cancel.id, orders_);
+        const auto slot = where.slot;
+        if (slot == none) {
+            return {status::unknown_id};
+        }
+        if (orders_[slot].direction == side::buy) {
+            remove<side::buy>(slot, where.bucket);
+        } else {
+            remove<side::sell>(slot, where.bucket);
+        }
+        return {status::cancelled};
+    }
+
+    template <class Sink = discard_trades>
+        requires std::is_nothrow_invocable_v<Sink&, const trade&>
+    [[nodiscard]] apply_result apply(const command& cmd, Sink&& sink = {}) noexcept {
+        if (const auto* order = std::get_if<limit_order>(&cmd)) {
+            return apply(*order, sink);
+        }
+        return apply(std::get<cancel_order>(cmd));
+    }
+
+    // Canonical order: bids descending, asks ascending, FIFO within a level.
+    template <class Visitor>
+    void visit_orders(Visitor&& visitor) const {
+        const auto visit_level = [&](index level_id) {
+            const auto& level = levels_[level_id];
+            for (auto id = level.head; id != none; id = orders_[id].next) {
+                const auto& order = orders_[id];
+                std::invoke(visitor, limit_order{order.id, order.direction, level.limit.get(),
+                                                 order.remaining.get()});
+            }
+        };
+        prices_.template visit<side::buy>(visit_level);
+        prices_.template visit<side::sell>(visit_level);
+    }
+
+    [[nodiscard]] snapshot_header metadata() const noexcept {
+        return {1,
+                PricePrecision,
+                QuantityPrecision,
+                std::numeric_limits<PriceRep>::digits,
+                std::numeric_limits<QuantityRep>::digits,
+                capacity(),
+                size()};
+    }
+
+    // Convenience owning snapshot. Use metadata + visit_orders to stream
+    // directly into a caller-provided encoder or preallocated buffer.
+    [[nodiscard]] snapshot capture() const {
+        snapshot out{metadata(), {}};
+        out.orders.reserve(size());
+        visit_orders([&](const limit_order& order) { out.orders.push_back(order); });
+        return out;
+    }
+
+    [[nodiscard]] snapshot_error restore(const snapshot& state) noexcept {
+        return restore(state.header, state.orders);
+    }
+
+    [[nodiscard]] snapshot_error restore(snapshot_header header,
+                                         std::span<const limit_order> entries) noexcept {
+        if (!empty()) {
+            return snapshot_error::not_empty;
+        }
+        auto expected = metadata();
+        expected.order_count = header.order_count;
+        if (header != expected) {
+            return snapshot_error::incompatible;
+        }
+        if (entries.size() != header.order_count || entries.size() > capacity()) {
+            return snapshot_error::invalid_count;
+        }
+        const limit_order* previous = nullptr;
+        for (const auto& order : entries) {
+            if (validate_order(order) != status::accepted) {
+                return rollback(snapshot_error::invalid_order);
+            }
+            if (previous && !in_sequence(*previous, order)) {
+                return rollback(snapshot_error::invalid_ordering);
+            }
+            if (order.direction == side::sell && bid_.level != none && order.limit <= bid_.limit) {
+                return rollback(snapshot_error::crossed_book);
+            }
+            const auto where = ids_.lookup(order.id, orders_);
+            if (where.slot != none) {
+                return rollback(snapshot_error::duplicate_id);
+            }
+            if (order.direction == side::buy) {
+                rest<side::buy>(order, order.amount, where);
+            } else {
+                rest<side::sell>(order, order.amount, where);
+            }
+            previous = &order;
+        }
+        return snapshot_error::none;
+    }
+
+private:
+    // Let 128-bit fields use 8-byte alignment inside pools, without packed
+    // structs or unaligned typed accesses. The public value type is unchanged.
+    template <class T>
+    struct stored {
+        std::array<std::uint64_t, sizeof(T) / 8> words{};
+        stored() = default;
+        stored(T value) noexcept : words(std::bit_cast<decltype(words)>(value)) {}
+        [[nodiscard]] T get() const noexcept { return std::bit_cast<T>(words); }
+    };
+
+    struct order_node {
+        stored<quantity> remaining;
+        order_id id;
+        index level, prev, next;
+        side direction;
+    };
+
+    struct price_level {
+        stored<price> limit;
+        index head, tail;
+    };
+
+    struct top {
+        price limit{};
+        index level{none};
+
+        std::optional<price> value() const noexcept {
+            if (level == none) {
+                return std::nullopt;
+            }
+            return limit;
+        }
+    };
+
+    struct checked_config {
+        index max_orders;
+        PriceRep start;
+        index width;
+    };
+
+    [[gnu::cold]] static checked_config validate(config c, std::pmr::memory_resource* resource) {
+        if (!resource || !c.max_orders || c.max_orders > none || c.dense_width > none) {
+            throw std::invalid_argument("invalid order book capacity, width or memory resource");
+        }
+        if constexpr (!UseHybrid) {
+            if (c.dense_start.value || c.dense_width) {
+                throw std::invalid_argument("dense range requires UseHybrid = true");
+            }
+        }
+        if (c.dense_width &&
+            c.dense_width - 1 > std::numeric_limits<PriceRep>::max() - c.dense_start.value) {
+            throw std::invalid_argument("dense price range overflows price representation");
+        }
+        return {static_cast<index>(c.max_orders), c.dense_start.value,
+                static_cast<index>(c.dense_width)};
+    }
+
+    struct validated_tag {};
+
+    order_book(checked_config c, std::pmr::memory_resource* resource, validated_tag)
+        : orders_(c.max_orders, resource), levels_(c.max_orders, resource),
+          ids_(c.max_orders, resource), prices_(c.max_orders, c.start, c.width, resource) {}
+
+    [[gnu::cold]] snapshot_error rollback(snapshot_error why) noexcept {
+        orders_.clear();
+        levels_.clear();
+        ids_.clear();
+        prices_.clear();
+        bid_ = ask_ = {};
+        return why;
+    }
+
+    static bool in_sequence(const limit_order& a, const limit_order& b) noexcept {
+        if (a.direction != b.direction) {
+            return a.direction == side::buy;
+        }
+        return a.direction == side::buy ? a.limit >= b.limit : a.limit <= b.limit;
+    }
+
+    static status validate_order(const limit_order& order) noexcept {
+        if (order.direction != side::buy && order.direction != side::sell) {
+            return status::invalid_side;
+        }
+        if (!order.limit.value) {
+            return status::invalid_price;
+        }
+        if (!order.amount.value) {
+            return status::invalid_quantity;
+        }
+        return status::accepted;
+    }
+
+    template <side Side>
+    top& best() noexcept {
+        if constexpr (Side == side::buy) {
+            return bid_;
+        } else {
+            return ask_;
+        }
+    }
+
+    template <side Side>
+    static bool better(price a, price b) noexcept {
+        if constexpr (Side == side::buy) {
+            return a > b;
+        } else {
+            return a < b;
+        }
+    }
+
+    // A buy crosses at or above the ask. A sell crosses at or below the bid.
+    template <side Side, class Sink>
+    apply_result execute(const limit_order& order, detail::id_index::location where,
+                         Sink& sink) noexcept {
+        constexpr auto opposite = Side == side::buy ? side::sell : side::buy;
+        const auto& contra = best<opposite>();
+        auto remaining = order.amount;
+        while (contra.level != none && !better<Side>(contra.limit, order.limit)) {
+            const auto slot = levels_[contra.level].head;
+            auto& maker = orders_[slot];
+            const auto resting = maker.remaining.get();
+            const auto amount = std::min(remaining, resting);
+            const trade fill{maker.id, order.id, contra.limit, amount};
+            std::invoke(sink, fill);
+            remaining.value -= amount.value;
+            if (resting == amount) {
+                remove<opposite>(slot, ids_.lookup(maker.id, orders_).bucket);
+            } else {
+                maker.remaining = quantity{resting.value - amount.value};
+            }
+            if (!remaining.value) {
+                return {status::accepted, order.amount, {}};
+            }
+        }
+
+        // A residual following any fill implies at least one freed slot.
+        // Deletions may have shifted the original empty hash bucket.
+        if (remaining != order.amount) {
+            where = ids_.lookup(order.id, orders_);
+        } else if (size() == capacity()) {
+            return {status::capacity_exceeded};
+        }
+        rest<Side>(order, remaining, where);
+        return {status::accepted, {order.amount.value - remaining.value}, remaining};
+    }
+
+    template <side Side>
+    void rest(const limit_order& order, quantity remaining,
+              detail::id_index::location where) noexcept {
+        auto& current = best<Side>();
+        const auto create = [&]() noexcept {
+            const auto id = levels_.acquire();
+            levels_[id] = {order.limit, none, none};
+            if (current.level == none || better<Side>(order.limit, current.limit)) {
+                current = {order.limit, id};
+            }
+            return id;
+        };
+        const auto level_id = current.level != none && current.limit == order.limit
+                                  ? current.level
+                                  : prices_.template get_or_insert<Side>(order.limit.value, create);
+        auto& level = levels_[level_id];
+        const auto slot = orders_.acquire();
+        orders_[slot] = {remaining, order.id, level_id, level.tail, none, Side};
+        if (level.tail != none) {
+            orders_[level.tail].next = slot;
+        } else {
+            level.head = slot;
+        }
+        level.tail = slot;
+        ids_.insert(where, slot);
+    }
+
+    template <side Side>
+    void remove(index slot, std::size_t bucket) noexcept {
+        const auto& order = orders_[slot];
+        const auto level_id = order.level;
+        auto& level = levels_[level_id];
+        if (order.prev == none) {
+            level.head = order.next;
+        } else {
+            orders_[order.prev].next = order.next;
+        }
+        if (order.next == none) {
+            level.tail = order.prev;
+        } else {
+            orders_[order.next].prev = order.prev;
+        }
+        ids_.erase(bucket, orders_);
+        orders_.release(slot);
+        if (level.head == none) {
+            prices_.template erase<Side>(level.limit.get().value);
+            levels_.release(level_id);
+            auto& current = best<Side>();
+            if (current.level == level_id) {
+                const auto next = prices_.template best<Side>();
+                current = next == none ? top{} : top{levels_[next].limit.get(), next};
+            }
+        }
+    }
+
+    top bid_, ask_;
+    detail::pool<order_node, &order_node::next> orders_;
+    detail::pool<price_level, &price_level::head> levels_;
+    detail::id_index ids_;
+    detail::price_index<PriceRep, UseHybrid, Tree> prices_;
+};
+
+} // namespace mazesoba

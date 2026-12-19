@@ -1,0 +1,107 @@
+#include "check.hpp"
+#include <mazesoba/order_book.hpp>
+
+#include <limits>
+#include <memory_resource>
+#include <new>
+
+// The book may only allocate during construction. Deallocation must occur
+// after unlocking the resource. Track actual bytes, including node padding.
+class guarded_resource : public std::pmr::memory_resource {
+public:
+    bool locked{};
+    std::size_t bytes{};
+    std::size_t budget{std::numeric_limits<std::size_t>::max()};
+
+private:
+    void* do_allocate(std::size_t n, std::size_t alignment) override {
+        CHECK(!locked);
+        if (n > budget - bytes) {
+            throw std::bad_alloc();
+        }
+        void* p = std::pmr::new_delete_resource()->allocate(n, alignment);
+        bytes += n;
+        return p;
+    }
+    void do_deallocate(void* p, std::size_t n, std::size_t alignment) override {
+        CHECK(!locked && n <= bytes);
+        bytes -= n;
+        std::pmr::new_delete_resource()->deallocate(p, n, alignment);
+    }
+    bool do_is_equal(const std::pmr::memory_resource& r) const noexcept override {
+        return this == &r;
+    }
+};
+
+using namespace mazesoba;
+
+template <class P, class Q, tree_kind Kind>
+void run() {
+    using Book = order_book<2, 3, P, Q, true, Kind>;
+    using Pure = order_book<2, 3, P, Q, false, Kind>;
+    using order = typename Book::limit_order;
+    guarded_resource resource;
+    constexpr std::uint32_t capacity = 10000;
+    {
+        Book book({capacity, {3001}, 4000}, &resource);
+        Pure restored({capacity}, &resource);
+        CHECK(book.memory().dense_index > 0 && restored.memory().dense_index == 0);
+        CHECK(restored.memory().sparse_index < book.memory().sparse_index);
+        CHECK(resource.bytes == book.memory().total() + restored.memory().total());
+        std::vector<order> stream(capacity);
+        resource.locked = true;
+        for (std::uint32_t i = 1; i <= capacity; ++i) {
+            CHECK(book.apply(order{{i}, side::sell, {i}, {1}}).code == status::accepted);
+        }
+        std::size_t count = 0;
+        book.visit_orders([&](const order& ord) { stream[count++] = ord; });
+        CHECK(count == capacity);
+        CHECK(restored.restore(book.metadata(), stream) == snapshot_error::none);
+        auto exercise = [](auto& test) {
+            for (std::uint32_t i = 1; i <= capacity; i += 2) {
+                CHECK(test.apply(cancel_order{{i}}).code == status::cancelled);
+            }
+            for (std::uint32_t i = 1; i <= capacity; i += 2) {
+                CHECK(test.apply(order{{i}, side::sell, {i}, {1}}).code == status::accepted);
+            }
+            std::uint32_t fills = 0;
+            auto sweep = test.apply(order{{0}, side::buy, {capacity}, {capacity + 1}},
+                                    [&](const auto& trade) noexcept {
+                                        ++fills;
+                                        CHECK(trade.maker.value == fills);
+                                    });
+            CHECK(fills == capacity && sweep.remaining.value == 1 && test.size() == 1);
+            CHECK(test.apply(cancel_order{{0}}).code == status::cancelled);
+            CHECK(test.empty());
+        };
+        exercise(book);
+        exercise(restored);
+        resource.locked = false;
+    }
+    CHECK(resource.bytes == 0);
+    // A construction failure must unwind any successfully reserved pools.
+    resource.budget = capacity * 48;
+    try {
+        Book too_large({capacity, {3001}, 4000}, &resource);
+        CHECK(false);
+    } catch (const std::bad_alloc&) {
+        CHECK(resource.bytes == 0);
+    }
+}
+
+template <class P, class Q>
+void test_trees() {
+    run<P, Q, tree_kind::bplus>();
+    run<P, Q, tree_kind::btree>();
+}
+
+int main() {
+    using u64 = std::uint64_t;
+    using u128 = uint128_t;
+    auto* old = std::pmr::set_default_resource(std::pmr::null_memory_resource());
+    test_trees<u64, u64>();
+    test_trees<u64, u128>();
+    test_trees<u128, u64>();
+    test_trees<u128, u128>();
+    std::pmr::set_default_resource(old);
+}

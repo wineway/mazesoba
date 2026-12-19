@@ -1,0 +1,149 @@
+#include "check.hpp"
+#include "reference.hpp"
+#include <mazesoba/order_book.hpp>
+
+#include <cstdio>
+#include <random>
+#include <vector>
+
+using namespace mazesoba;
+using u64 = std::uint64_t;
+using u128 = uint128_t;
+
+template <class Book>
+void compare_book(const Book& book, const std::vector<typename Book::limit_order>& expected,
+                  bool check_all_ids) {
+    using price = typename Book::price;
+    std::optional<price> bid, ask;
+    CHECK(book.size() == expected.size());
+    std::size_t offset = 0;
+    book.visit_orders([&](const auto& order) {
+        CHECK(offset < expected.size() && order == expected[offset++]);
+        if (check_all_ids) {
+            CHECK(book.find(order.id) == order);
+        }
+        if (order.direction == side::buy && !bid) {
+            bid = order.limit;
+        } else if (order.direction == side::sell && !ask) {
+            ask = order.limit;
+        }
+    });
+    CHECK(offset == expected.size());
+    CHECK(bid == book.best_bid() && ask == book.best_ask());
+    CHECK(!bid || !ask || *bid < *ask);
+}
+
+template <class P, class Q>
+void run(u64 seed, unsigned capacity, unsigned steps, bool wide) {
+    using Book = order_book<2, 3, P, Q>;
+    using order = typename Book::limit_order;
+    using command = typename Book::command;
+    using trade = typename Book::trade;
+    std::mt19937_64 rng(seed);
+    const P center = wide ? std::numeric_limits<P>::max() / 2 : 1000;
+    const P start = center - 64;
+    Book hybrid({capacity, {start}, 129});
+    order_book<2, 3, P, Q, false> tree({capacity});
+    order_book<2, 3, P, Q, true, tree_kind::btree> hybrid_btree({capacity, {start}, 129});
+    order_book<2, 3, P, Q, false, tree_kind::btree> pure_btree({capacity});
+    Book replay({capacity, {center}, 1});
+    reference::model<Book> model(capacity);
+    const auto checkpoint = steps / 4 + rng() % (steps / 2);
+    std::vector<trade> actual;
+    actual.reserve(capacity);
+    std::fprintf(stderr, "seed=%llu capacity=%u steps=%u wide=%d checkpoint=%llu\n",
+                 static_cast<unsigned long long>(seed), capacity, steps, wide,
+                 static_cast<unsigned long long>(checkpoint));
+
+    for (unsigned step = 0; step < steps; ++step) {
+        if (step == checkpoint) {
+            CHECK(replay.restore(pure_btree.capture()) == snapshot_error::none);
+            CHECK(replay.capture() == tree.capture());
+        }
+        // Alternate passive accumulation, random crosses and cancellation
+        // bursts. Reusing the small ID domain creates duplicates and misses.
+        const auto phase = (step / 300) % 4;
+        const auto pick = rng() % 100;
+        order_id id{rng() % (capacity * 2U)};
+        if (step % 503 == 0) {
+            id.value = std::numeric_limits<u64>::max();
+        }
+        command cmd = cancel_order{id};
+        if (pick >= (phase == 2 ? 70U : 16U)) {
+            auto direction = rng() % 2 == 0 ? side::buy : side::sell;
+            P limit = center + (rng() % 321) - 160;
+            if (phase == 0 || phase == 3) {
+                limit = direction == side::buy ? center - 1 - rng() % 160 : center + rng() % 160;
+            }
+            Q amount = 1 + rng() % 50;
+            switch (rng() % 131) {
+            case 0:
+                limit = 0;
+                break;
+            case 1:
+                amount = 0;
+                break;
+            case 2:
+                direction = static_cast<side>(7);
+                break;
+            case 3:
+                limit = std::numeric_limits<P>::max();
+                break;
+            case 4:
+                limit = 1;
+                break;
+            case 5:
+                amount = std::numeric_limits<Q>::max();
+                break;
+            case 6:
+                amount = std::numeric_limits<Q>::max() - 1;
+                break;
+            default:
+                break;
+            }
+            cmd = order{id, direction, {limit}, {amount}};
+        }
+
+        auto [expected, fills] = std::visit([&](auto ord) { return model.apply(ord); }, cmd);
+        auto state = model.orders();
+        const auto verify = [&](auto& book) {
+            actual.clear();
+            const auto result = book.apply(cmd, [&](const trade& fill) noexcept {
+                CHECK(actual.size() < capacity && fill.amount.value > 0);
+                actual.push_back(fill);
+            });
+            if (result != expected || actual != fills) {
+                std::fprintf(stderr, "differential failure at step %u\n", step);
+                CHECK(false);
+            }
+            compare_book(book, state, step % 113 == 0);
+            const auto pos = std::ranges::find(state, id, &order::id);
+            const auto found = book.find(id);
+            CHECK((pos == state.end()) == !found.has_value());
+            CHECK(!found || *found == *pos);
+        };
+        verify(hybrid);
+        verify(tree);
+        verify(hybrid_btree);
+        verify(pure_btree);
+        if (step >= checkpoint) {
+            verify(replay);
+        }
+    }
+    CHECK(hybrid.capture() == tree.capture() && hybrid.capture() == replay.capture());
+}
+
+template <class P, class Q>
+void suite() {
+    run<P, Q>(0xc001, 1, 2000, false);
+    run<P, Q>(0xc002, 13, 5000, true);
+    run<P, Q>(0xc003, 128, 15000, false);
+    run<P, Q>(0xc004, 257, 10000, true);
+}
+
+int main() {
+    suite<u64, u64>();
+    suite<u64, u128>();
+    suite<u128, u64>();
+    suite<u128, u128>();
+}

@@ -1,0 +1,173 @@
+# Mazesoba
+
+Mazesoba is a header-only C++26 matching engine for a single instrument. One thread owns each
+order book. It processes good-till-cancelled (GTC) limit orders and cancellations in arrival
+order. Orders match at the resting price, with price priority and FIFO within a price level.
+The synchronous `apply` call handles partial fills and sweeps across multiple levels.
+
+## Build and test
+
+Use a 64-bit environment, a compiler that supports C++26 mode and `__uint128_t`, CMake 3.30 or
+later, and Ninja. The library has been tested with GCC 15 and Clang 21 on Linux x86-64.
+
+```sh
+cmake --preset debug
+cmake --build --preset debug
+ctest --preset debug
+./build/debug/mazesoba_example
+```
+
+The `release` preset also builds the benchmarks. The `asan` preset enables AddressSanitizer
+and UndefinedBehaviorSanitizer. To embed the library in another CMake project, use
+`add_subdirectory(mazesoba)` and link against `mazesoba::mazesoba`. Tests, examples, and
+benchmarks default to off when Mazesoba is a subproject.
+
+If a sandbox prevents LeakSanitizer from attaching to threads, run
+`ASAN_OPTIONS=detect_leaks=0 ctest --preset asan` for address and undefined behavior checks.
+Run the Release test executables under Valgrind to check for leaks separately.
+
+## Place and cancel orders
+
+```cpp
+#include <mazesoba/order_book.hpp>
+
+using namespace mazesoba;
+using book = order_book<2, 3>;
+
+int main() {
+    book orders({.max_orders = 100'000, .dense_start = {9'900}, .dense_width = 201});
+    auto first = orders.apply(book::limit_order{{1}, side::sell, {10'000}, {125}});
+    if (first.code != status::accepted) return 1;
+
+    book::trade last{};
+    auto result = orders.apply(book::limit_order{{2}, side::buy, {10'100}, {200}},
+                               [&](const book::trade& fill) noexcept { last = fill; });
+    // Order 2 buys 0.125 at 100.00. Its remaining 0.075 rests at 101.00.
+    if (last.execution_price.value != 10'000 || result.remaining.value != 75) return 1;
+    return orders.apply(cancel_order{{2}}).code == status::cancelled ? 0 : 1;
+}
+```
+
+The [complete example](examples/matching.cpp) also demonstrates snapshot recovery.
+Pass a `book::limit_order`, a `cancel_order`, or a `book::command` variant to `apply`.
+Omit the trade callback to discard individual fill reports.
+
+- The callback receives each `const book::trade&` in execution order. Its fields are `maker`,
+  `taker`, `execution_price`, and `amount`. The reference is valid only during the call.
+  The callback must be `noexcept` and must never reenter the book, modify the current command,
+  or suspend. A single command can generate up to `max_orders` trades. Preallocate any output
+  buffers if the callback also needs to avoid allocations.
+- When `apply_result::code` is `accepted`, `filled` is the total executed quantity and
+  `remaining` is the quantity added to the book. A successful cancellation returns `cancelled`.
+  Cancellations and rejections set both quantities to zero. A rejection leaves the book
+  unchanged and emits no trades.
+- `find(order_id)`, `best_bid()`, and `best_ask()` return optional copies. IDs must be unique
+  among live orders in the same book. Zero is a valid ID. Before reusing an ID, the caller
+  must ensure that old commands cannot execute again.
+- Prices and quantities must be positive. Invalid sides, zero prices, zero quantities,
+  duplicate live IDs, unknown cancellation IDs, and insufficient capacity have distinct
+  status codes. A full book can still match orders. Only orders requiring an additional
+  live slot receive `capacity_exceeded`.
+
+## Precision and integer widths
+
+`order_book<PricePrecision, QuantityPrecision, PriceRep, QuantityRep, UseHybrid, Tree>`
+accepts scaled unsigned integers. The last four parameters have defaults. The caller parses
+external messages, scales the values, and checks their ranges. Read the raw integer through
+`.value`. Prices, quantities, and order IDs have distinct types. Changing a field's precision
+also changes its type.
+
+```cpp
+using u64 = std::uint64_t;
+using u128 = mazesoba::uint128_t;
+using A = mazesoba::order_book<2, 8>;                 // Defaults to 64/64
+using B = mazesoba::order_book<2, 18, u64, u128>;
+using C = mazesoba::order_book<18, 8, u128, u64>;
+using D = mazesoba::order_book<18, 18, u128, u128>;
+```
+
+For a width of `w` bits and `p` decimal places, the maximum value is `(2^w - 1) / 10^p`.
+The supported precision is 0 to 19 decimal places for 64 bits and 0 to 38 for 128 bits.
+At 18 decimal places, `uint64_t` represents at most 18.446744073709551615. Choose price and
+quantity widths independently for each instrument. Matching uses integer comparisons and
+subtraction.
+
+## Capacity and price indexes
+
+The fifth template parameter, `bool UseHybrid = true`, controls whether the book includes
+the dense array and hierarchical bitmaps. The sixth, `tree_kind Tree = tree_kind::bplus`,
+selects the tree for sparse prices. Inspect the choices at compile time through
+`book::use_hybrid` and `book::sparse_tree`.
+
+```cpp
+using namespace mazesoba;
+using u64 = std::uint64_t;
+using pure = order_book<2, 3, u64, u64, false>;                     // B+ tree only
+using hybrid = order_book<2, 3, u64, u64, true>;                    // Array, bitmaps, and B+ tree
+using pure_b = order_book<2, 3, u64, u64, false, tree_kind::btree>; // B-tree only
+using hybrid_b = order_book<2, 3, u64, u64, true, tree_kind::btree>;
+
+pure a({.max_orders = 100'000});
+hybrid_b b({.max_orders = 100'000, .dense_start = {9'900}, .dense_width = 201});
+```
+
+Choose `false` for a tree-only book. This specialization keeps one tree per side and omits
+range checks, the array, and both bitmap objects. It requires `dense_start` and `dense_width`
+to be zero. The default `true` preserves compatibility with four-argument instantiations.
+A zero width routes every price through a tree while retaining the hybrid logic.
+See the [benchmark results](docs/performance.md) for a comparison.
+
+Set `max_orders` to the maximum number of live orders, from 1 through `2^32 - 1`.
+The constructor uses the supplied `std::pmr::memory_resource*` to allocate the order pool,
+price level pool, ID hash table, optional dense index, and tree node pool. The resource must
+outlive the book. Invalid configurations throw `std::invalid_argument`. Allocation failures
+surface during construction. The breakdown returned by `memory()` excludes the book object
+and allocator overhead.
+
+- The optional `dense_start` and `dense_width` define a fixed range in scaled price units.
+  The range starts at `dense_start` and spans `dense_width` consecutive prices. Its last price
+  must fit the price type. The maximum width is `2^32 - 1`.
+- Inside the range, both sides share an array of price level slots and each side has its own
+  hierarchical bitmap. Below and above the range, each side uses separate trees backed by a
+  shared node pool. Both sides cache their best price. Price priority holds across all ranges.
+- Each price level has a doubly linked FIFO queue. The ID table uses open addressing and
+  backward-shift deletion with a maximum load factor of 50%. A hash match requires a full
+  ID comparison. Both tree types reserve enough space for every order to occupy a distinct
+  price level.
+- The core `apply` path performs no allocations, locking, clock reads, or I/O. An application
+  can create the book on an okonomiyaki shard, supply the shard's memory resource, and
+  schedule coroutines between complete commands.
+
+## Snapshots and command replay
+
+Call `capture()` between commands to obtain an owning logical snapshot. This convenience
+function allocates an output vector. To stream into an external buffer, use `metadata()`
+and `visit_orders(visitor)`. Keep the book unchanged throughout the visit. The export lists
+bids before asks, best price first on each side, and orders in FIFO order within each level.
+Each entry records its remaining quantity.
+
+The application stores the snapshot and log position at the same command boundary. It owns
+persistence, encoding, ordering, and deduplication. Encode logical fields independently of
+the C++ memory layout. The target must be empty and match the snapshot version, integer
+widths, precisions, and maximum live order count. Recovery can change the tree type, hybrid
+setting, and dense range. These choices leave command, trade, and snapshot types unchanged.
+
+```cpp
+book orders({.max_orders = 100'000});
+auto saved = orders.capture();
+book recovered({.max_orders = orders.capacity()});
+if (recovered.restore(saved) == snapshot_error::none) {
+    // Replay each later committed command in order with recovered.apply(cmd).
+    // Omit the trade callback to avoid publishing fills twice.
+}
+```
+
+You can also call `restore(header, span)` directly. Failure leaves the target unchanged.
+Success rebuilds all indexes. The application manages distributed commits and log sequence
+numbers. The core has no link-time dependency on a coroutine library, a log library, or Lean.
+
+## Verification and performance
+
+- [State transitions and proof goals for Lean](docs/semantics.md)
+- [Independent reference model](tests/reference.hpp), [randomized differential and replay tests](tests/differential.cpp), and [finite-state enumeration](tests/exhaustive.cpp)
+- [Benchmark methodology, results, and configuration guidance](docs/performance.md)

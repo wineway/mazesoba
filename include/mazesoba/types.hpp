@@ -1,0 +1,133 @@
+#pragma once
+
+#include <compare>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <variant>
+#include <vector>
+
+namespace mazesoba {
+
+using uint128_t = __uint128_t;
+
+// In strict C++ mode the standard library need not classify __uint128_t
+// as an integral type. Only the two exact storage types are supported.
+template <class T>
+concept representation = std::same_as<T, std::uint64_t> || std::same_as<T, uint128_t>;
+
+namespace detail {
+template <class Tag, representation Rep>
+struct integer {
+    using rep = Rep;
+    Rep value{};
+    constexpr auto operator<=>(const integer&) const = default;
+};
+
+struct id_tag;
+template <unsigned Precision>
+struct price_tag;
+template <unsigned Precision>
+struct quantity_tag;
+} // namespace detail
+
+using order_id = detail::integer<detail::id_tag, std::uint64_t>;
+
+enum class side : std::uint8_t { buy, sell };
+
+enum class tree_kind : std::uint8_t { bplus, btree };
+
+struct cancel_order {
+    order_id id;
+    bool operator==(const cancel_order&) const = default;
+};
+
+enum class status : std::uint8_t {
+    accepted,
+    cancelled,
+    invalid_side,
+    invalid_price,
+    invalid_quantity,
+    duplicate_id,
+    unknown_id,
+    capacity_exceeded
+};
+
+struct discard_trades {
+    constexpr void operator()(const auto&) const noexcept {}
+};
+
+struct snapshot_header {
+    std::uint32_t version;
+    std::uint8_t price_precision;
+    std::uint8_t quantity_precision;
+    std::uint8_t price_bits;
+    std::uint8_t quantity_bits;
+    std::uint32_t max_orders;
+    std::uint32_t order_count;
+    bool operator==(const snapshot_header&) const = default;
+};
+
+enum class snapshot_error : std::uint8_t {
+    none,
+    not_empty,
+    incompatible,
+    invalid_count,
+    invalid_order,
+    duplicate_id,
+    invalid_ordering,
+    crossed_book
+};
+
+template <unsigned PricePrecision, unsigned QuantityPrecision, representation PriceRep,
+          representation QuantityRep>
+    requires(PricePrecision <= std::numeric_limits<PriceRep>::digits10 &&
+             QuantityPrecision <= std::numeric_limits<QuantityRep>::digits10)
+struct book_types {
+    static constexpr unsigned price_precision = PricePrecision;
+    static constexpr unsigned quantity_precision = QuantityPrecision;
+    using price_rep = PriceRep;
+    using quantity_rep = QuantityRep;
+    using price = detail::integer<detail::price_tag<PricePrecision>, PriceRep>;
+    using quantity = detail::integer<detail::quantity_tag<QuantityPrecision>, QuantityRep>;
+
+    struct config {
+        std::size_t max_orders;
+        price dense_start{};
+        std::size_t dense_width{};
+    };
+
+    struct limit_order {
+        order_id id;
+        side direction;
+        price limit;
+        quantity amount;
+        bool operator==(const limit_order&) const = default;
+    };
+
+    using command = std::variant<limit_order, cancel_order>;
+
+    struct trade {
+        order_id maker;
+        order_id taker;
+        price execution_price;
+        quantity amount;
+        bool operator==(const trade&) const = default;
+    };
+
+    struct apply_result {
+        status code;
+        quantity filled{};
+        quantity remaining{};
+        bool operator==(const apply_result&) const = default;
+    };
+
+    struct snapshot {
+        snapshot_header header;
+        std::vector<limit_order> orders;
+        bool operator==(const snapshot&) const = default;
+    };
+};
+
+} // namespace mazesoba

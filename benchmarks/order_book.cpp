@@ -1,0 +1,260 @@
+#include "counters.hpp"
+#include "workload.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <charconv>
+#include <chrono>
+#include <iomanip>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+
+namespace bench {
+
+using clock = std::chrono::steady_clock;
+using ns = std::chrono::nanoseconds;
+
+struct digest {
+    u64 hash = 0;
+    u64 fills = 0;
+    bool failed = false;
+
+    void operator()(const auto& fill) noexcept {
+        hash = std::rotl(hash, 7) ^ fill.maker.value ^ fill.taker.value ^
+               static_cast<u64>(fill.amount.value) ^ static_cast<u64>(fill.execution_price.value);
+        ++fills;
+    }
+
+    void consume(const auto& result) noexcept {
+        failed |=
+            result.code != mazesoba::status::accepted && result.code != mazesoba::status::cancelled;
+        hash += static_cast<u64>(result.remaining.value) + static_cast<u64>(result.filled.value);
+    }
+
+    bool operator==(const digest&) const = default;
+};
+
+struct measurements {
+    mazesoba::memory_usage memory{};
+    ns elapsed{};
+    std::vector<std::int64_t> latency;
+    counters events;
+};
+
+template <class Book, bool Latency>
+digest replay(const options& cfg, const trace<Book>& input, measurements& m) {
+    Book book({cfg.orders, {cfg.width ? center - cfg.width / 2 : 0}, cfg.width});
+    m.memory = book.memory();
+    digest result;
+    for (const auto& order : input.initial) {
+        result.consume(book.apply(order));
+    }
+    for (std::size_t i = 0; i < input.batches.size(); ++i) {
+        const auto& b = input.batches[i];
+        for (const auto& cmd : b.setup) {
+            result.consume(book.apply(cmd, result));
+        }
+        if (i < warmup_batches) {
+            for (const auto& cmd : b.timed) {
+                result.consume(book.apply(cmd, result));
+            }
+        } else if constexpr (Latency) {
+            for (const auto& cmd : b.timed) {
+                const auto start = clock::now();
+                result.consume(book.apply(cmd, result));
+                const auto stop = clock::now();
+                m.latency.push_back(std::chrono::duration_cast<ns>(stop - start).count());
+            }
+        } else {
+            m.events.begin();
+            const auto start = clock::now();
+            for (const auto& cmd : b.timed) {
+                result.consume(book.apply(cmd, result));
+            }
+            m.elapsed += std::chrono::duration_cast<ns>(clock::now() - start);
+            m.events.end();
+        }
+        for (const auto& cmd : b.cleanup) {
+            result.consume(book.apply(cmd, result));
+        }
+    }
+    const u64 per = cfg.workload == "sweep"
+                        ? sweep_size
+                        : (cfg.workload == "partial" || cfg.workload == "fill" ? 1 : 0);
+    if (result.failed || result.fills != per * input.batches.size() * batch_size ||
+        book.size() != input.initial.size()) {
+        throw std::runtime_error("inconsistent benchmark workload");
+    }
+    // Check all residual IDs, prices and FIFO positions, outside the timer.
+    book.visit_orders([&](const auto& entry) {
+        result.hash = std::rotl(result.hash, 11) ^ entry.id.value;
+        result.hash = std::rotl(result.hash, 17) ^ static_cast<u64>(entry.limit.value) ^
+                      (static_cast<u64>(entry.direction) << 63) ^
+                      static_cast<u64>(entry.amount.value);
+    });
+    return result;
+}
+
+template <class Book>
+void run(const options& cfg) {
+    const trace<Book> input(cfg);
+    measurements m;
+    m.latency.resize(cfg.ops);
+    m.latency.clear();
+    if (cfg.perf) {
+        m.events.open_group();
+    }
+    const auto throughput = replay<Book, false>(cfg, input, m);
+    const auto events = m.events.read_group();
+    if (replay<Book, true>(cfg, input, m) != throughput || m.latency.size() != cfg.ops) {
+        throw std::runtime_error("throughput and latency runs diverged");
+    }
+    auto percentile = [&](std::size_t per_mille) {
+        const auto rank = (m.latency.size() * per_mille + 999) / 1000 - 1;
+        auto pos = m.latency.begin() + static_cast<std::ptrdiff_t>(rank);
+        std::nth_element(m.latency.begin(), pos, m.latency.end());
+        return *pos;
+    };
+    const double cost = static_cast<double>(m.elapsed.count()) / cfg.ops;
+    constexpr auto tree = Book::sparse_tree == mazesoba::tree_kind::bplus ? "bplus" : "btree";
+    std::cout << "cpu,bits,workload,orders,ops,hot_pct,tree,hybrid,width,"
+                 "ns_per_op,ops_per_s,p50_ns,p99_ns,"
+                 "p999_ns,order_bytes,level_bytes,id_bytes,dense_bytes,tree_bytes,total_bytes,"
+                 "cycles,instructions,cache_references,cache_misses,branches,branch_misses,digest\n"
+              << cfg.cpu << ',' << cfg.bits << ',' << cfg.workload << ',' << cfg.orders << ','
+              << cfg.ops << ',' << cfg.hit << ',' << tree << ','
+              << (Book::use_hybrid ? "on" : "off") << ',' << cfg.width << ',' << std::fixed
+              << std::setprecision(3) << cost << ',' << std::setprecision(0) << 1e9 / cost << ','
+              << percentile(500) << ',' << percentile(990) << ',' << percentile(999) << ','
+              << m.memory.orders / cfg.orders << ',' << m.memory.levels / cfg.orders << ','
+              << m.memory.id_index << ',' << m.memory.dense_index << ',' << m.memory.sparse_index
+              << ',' << m.memory.total();
+    for (const auto count : events) {
+        std::cout << ',';
+        if (cfg.perf) {
+            std::cout << count;
+        }
+    }
+    std::cout << ',' << throughput.hash << '\n';
+}
+
+template <class Price, class Quantity, mazesoba::tree_kind Tree>
+void select_index(const options& cfg) {
+    if (cfg.hybrid == "on" || (cfg.hybrid == "auto" && cfg.width != 0)) {
+        run<mazesoba::order_book<2, 3, Price, Quantity, true, Tree>>(cfg);
+    } else {
+        run<mazesoba::order_book<2, 3, Price, Quantity, false, Tree>>(cfg);
+    }
+}
+
+template <class Price, class Quantity>
+void select_tree(const options& cfg) {
+    if (cfg.tree == "bplus") {
+        select_index<Price, Quantity, mazesoba::tree_kind::bplus>(cfg);
+    } else if (cfg.tree == "btree") {
+        select_index<Price, Quantity, mazesoba::tree_kind::btree>(cfg);
+    } else {
+        throw std::invalid_argument("invalid --tree");
+    }
+}
+
+unsigned parse_number(std::string_view value) {
+    unsigned n{};
+    auto end = value.data() + value.size();
+    const auto [pos, ec] = std::from_chars(value.data(), end, n);
+    if (pos != end || ec != std::errc{}) {
+        throw std::invalid_argument("expected unsigned integer");
+    }
+    return n;
+}
+
+int main_impl(int argc, char** argv) {
+    options cfg;
+    bool explicit_width = false;
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg(argv[i]);
+        const auto eq = arg.find('=');
+        const auto name = arg.substr(0, eq);
+        const auto value = arg.substr(eq + 1);
+        if (arg == "--help") {
+            std::cout << "mazesoba_bench [--cpu=N] [--perf] [--orders=N] [--ops=N] [--width=N] "
+                         "[--tree=bplus|btree] [--hybrid=auto|on|off] "
+                         "[--hit=0..100] [--bits=64/64|64/128|128/64|128/128] "
+                         "[--workload=churn|post|cancel|partial|fill|sweep]\n";
+            return 0;
+        } else if (arg == "--perf") {
+            cfg.perf = true;
+        } else if (eq == arg.npos) {
+            throw std::invalid_argument("expected --option=value");
+        } else if (name == "--orders") {
+            cfg.orders = parse_number(value);
+        } else if (name == "--ops") {
+            cfg.ops = parse_number(value);
+        } else if (name == "--hit") {
+            cfg.hit = parse_number(value);
+        } else if (name == "--width") {
+            cfg.width = parse_number(value);
+            explicit_width = true;
+        } else if (name == "--tree") {
+            cfg.tree = value;
+        } else if (name == "--hybrid") {
+            cfg.hybrid = value;
+        } else if (name == "--workload") {
+            cfg.workload = value;
+        } else if (name == "--bits") {
+            cfg.bits = value;
+        } else if (name == "--cpu") {
+            const auto cpu = parse_number(value);
+            if (cpu > 65535) {
+                throw std::invalid_argument("invalid CPU index");
+            }
+            cfg.cpu = static_cast<int>(cpu);
+        } else {
+            throw std::invalid_argument("unknown option");
+        }
+    }
+    if (cfg.hybrid == "off") {
+        if (explicit_width && cfg.width) {
+            throw std::invalid_argument("--hybrid=off requires --width=0");
+        }
+        cfg.width = 0;
+    } else if (cfg.hybrid != "on" && cfg.hybrid != "auto") {
+        throw std::invalid_argument("invalid --hybrid");
+    }
+    if (cfg.orders < batch_size * sweep_size || cfg.ops == 0 || cfg.ops % batch_size ||
+        cfg.hit > 100 || cfg.width > center * 2) {
+        throw std::invalid_argument("need >=4096 orders, a positive multiple of 512 ops, "
+                                    "0..100 hit and width <= 2^31");
+    }
+    if (cfg.workload != "churn" && cfg.workload != "post" && cfg.workload != "cancel" &&
+        cfg.workload != "partial" && cfg.workload != "fill" && cfg.workload != "sweep") {
+        throw std::invalid_argument("unknown workload");
+    }
+
+    cfg.cpu = pin_cpu(cfg.cpu);
+    using u128 = mazesoba::uint128_t;
+    if (cfg.bits == "64/64") {
+        select_tree<u64, u64>(cfg);
+    } else if (cfg.bits == "64/128") {
+        select_tree<u64, u128>(cfg);
+    } else if (cfg.bits == "128/64") {
+        select_tree<u128, u64>(cfg);
+    } else if (cfg.bits == "128/128") {
+        select_tree<u128, u128>(cfg);
+    } else {
+        throw std::invalid_argument("invalid --bits");
+    }
+    return 0;
+}
+
+} // namespace bench
+
+int main(int argc, char** argv) {
+    try {
+        return bench::main_impl(argc, argv);
+    } catch (const std::exception& ex) {
+        std::cerr << ex.what() << '\n';
+        return 1;
+    }
+}
