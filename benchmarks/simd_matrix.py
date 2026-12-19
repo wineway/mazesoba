@@ -18,8 +18,9 @@ def lifetimes(path, fifo):
     """Include maker placement and alternate sweep direction on every cycle."""
     center = 1 << 30
     with path.open("w") as stream:
+        # Park the background bids below every maker in a bid-side sweep.
         for uid in range(1, 95_905):
-            print("B", uid, center - 4096, 1, file=stream, sep=",")
+            print("B", uid, center - 4097, 1, file=stream, sep=",")
         uid = 95_905
         for cycle in range(96):
             sign = 1 if cycle % 2 == 0 else -1
@@ -75,6 +76,11 @@ def cases(args):
               for name in ("fifo", "levels")}
     for tree in TREES:
         flags = [f"--tree={tree}"]
+        if args.suite == "defaults":
+            wide = {"wide-price": ["--bits=128/64", *sparse]}
+            for case, options in (workloads | sweeps | logs | wide).items():
+                yield "defaults", case, flags + options, ("control", "current")
+            continue
         nodes = {"full": ("control", "search", "moves", "both"),
                  "avx2": ("control", "search"),
                  "cross": ("control", "search", "both")}[args.suite]
@@ -108,7 +114,7 @@ def cases(args):
                               | cycles | sweeps | logs).items():
             yield "combined", case, [*grouped, "--prefetch=8", *options], combined
 
-    if args.suite != "cross":
+    if args.suite in ("full", "avx2"):
         hashes = ("control", "scalar_block", "simd_block")
         if args.suite == "full":
             hashes += ("scalar_staggered", "simd_staggered")
@@ -118,10 +124,19 @@ def cases(args):
 
 
 def compile_profile(args, profile):
-    flags = ["-std=c++26", "-O3", "-g", "-DNDEBUG", f"-march={args.arch}", "-Iinclude",
+    flags = ["-std=c++26", "-O3", "-g", "-DNDEBUG", f"-march={args.arch}",
              "-Wall", "-Wextra", "-Wpedantic", "-Wconversion", "-Wshadow"]
-    subprocess.run([args.cxx, *flags, f"-DMAZESOBA_BENCH_PROFILE={profile}",
-                    "benchmarks/order_book.cpp", "-o", args.out / profile], check=True)
+    source = Path("benchmarks/order_book.cpp")
+    headers = Path("include")
+    if args.suite == "defaults":
+        # Use the same historical driver on both sides of the comparison.
+        source = args.baseline / source
+        if profile == "control":
+            headers = args.baseline / headers
+    else:
+        flags.append(f"-DMAZESOBA_BENCH_PROFILE={profile}")
+    subprocess.run([args.cxx, *flags, "-I", headers, source, "-o", args.out / profile],
+                   check=True)
     print(f"built {profile}", file=sys.stderr)
 
 
@@ -139,6 +154,8 @@ def run(args, matrix, stream):
                     command.append("--perf")
                 output = subprocess.check_output(command, text=True)
                 row, = csv.DictReader(output.splitlines())
+                if args.suite == "defaults":
+                    row["profile"] = profile
                 if row["profile"] != profile or row["cpu"] != str(args.cpu):
                     raise RuntimeError(f"unexpected build or CPU for {command}")
                 # The same log must agree across trees, policies and trials.
@@ -185,7 +202,9 @@ def write_summary(build, samples, repeat, stream):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True, type=Path, help="scratch directory for this build")
-    parser.add_argument("--suite", choices=("full", "avx2", "cross"), default="full")
+    parser.add_argument("--suite", choices=("full", "avx2", "cross", "defaults"), default="full")
+    parser.add_argument("--baseline", type=Path,
+                        help="directory with historical benchmarks and include for --suite=defaults")
     parser.add_argument("--cxx", default="g++")
     parser.add_argument("--arch", help="compiler -march target, defaults to native "
                                        "or x86-64-v3 for avx2")
@@ -202,18 +221,23 @@ def main():
         parser.error("need a positive odd repetition count, positive jobs and a valid CPU")
     if args.trace_orders < 1 or any(not path.is_file() for path in args.trace):
         parser.error("traces require readable files and positive capacity")
+    if (args.suite == "defaults") != (args.baseline is not None):
+        parser.error("use --suite=defaults and --baseline together")
+    if args.baseline and not ((args.baseline / "benchmarks/order_book.cpp").is_file()
+                              and (args.baseline / "include/mazesoba/order_book.hpp").is_file()):
+        parser.error("baseline must contain the historical driver and headers")
     args.out.mkdir(parents=True, exist_ok=True)
     matrix = list(cases(args))
     profiles = sorted({p for *_, variants in matrix for p in variants})
     outputs = {"raw.csv", *profiles}
-    if args.suite != "avx2":
+    if args.suite in ("full", "cross"):
         outputs.update(("fifo.csv", "levels.csv", "random.csv", "ties-2048.csv", "ties-8192.csv"))
     if {path.resolve() for path in args.trace} & {(args.out / f).resolve() for f in outputs}:
         parser.error("choose a scratch directory separate from input traces")
     if not args.reuse:
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
             list(pool.map(lambda p: compile_profile(args, p), profiles))
-    if args.suite != "avx2":
+    if args.suite in ("full", "cross"):
         lifetimes(args.out / "fifo.csv", True)
         lifetimes(args.out / "levels.csv", False)
         wide_prices(args.out / "random.csv", 0)

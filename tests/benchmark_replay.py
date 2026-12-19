@@ -42,6 +42,18 @@ def exercise(path):
         digests.add(row["digest"])
     assert len(digests) == 1
 
+    # Each log ends empty after 128 identical-size trades. A rotate-and-XOR
+    # checksum used to give all four streams zero, including swapped IDs.
+    periodic = set()
+    for price, swap in itertools.product((100, 101), (0, 1)):
+        path.write_text("".join(
+            f"S,{2*i + swap},{price},1\nB,{2*i + 1 - swap},101,1\n" for i in range(128)
+        ))
+        row = run(trace, "--orders=1")
+        assert row["fills"] == "128" and row["live"] == "0"
+        periodic.add(row["digest"])
+    assert len(periodic) == 4
+
     path.write_text(f"S,{max_id},{maximum},{maximum}\nB,0,{maximum},{maximum}\n")
     row = run(trace, "--bits=128/128", "--width=1", f"--start={maximum}", "--orders=1")
     assert row["fills"] == "1" and row["live"] == "0"

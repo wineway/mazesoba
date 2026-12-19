@@ -25,22 +25,28 @@ u64 fold(T value) noexcept {
 }
 
 struct digest {
-    u64 hash = 0;
+    u64 hash = 1;
     u64 fills = 0;
     unsigned live = 0;
     bool failed = false;
 
+    // Repeated price differences can cancel in a rotate-and-XOR checksum.
+    // Mix in order, with different positions for maker and taker IDs.
+    void record(u64 first, u64 second) noexcept {
+        hash = std::rotl(hash ^ first, 23) * 0x9e3779b185ebca87ULL + second;
+    }
+
     void operator()(const auto& fill) noexcept {
-        hash = std::rotl(hash, 7) ^ fill.maker.value ^ fill.taker.value ^ fold(fill.amount.value) ^
-               fold(fill.execution_price.value);
+        record(fill.maker.value ^ std::rotl(fill.taker.value, 11),
+               fold(fill.amount.value) ^ std::rotl(fold(fill.execution_price.value), 29));
         ++fills;
     }
 
     void consume(const auto& result) noexcept {
         failed |=
             result.code != mazesoba::status::accepted && result.code != mazesoba::status::cancelled;
-        hash = std::rotl(hash, 13) ^ fold(result.remaining.value) ^
-               std::rotl(fold(result.filled.value), 29) ^ static_cast<u64>(result.code);
+        record(fold(result.remaining.value) ^ std::rotl(fold(result.filled.value), 29),
+               static_cast<u64>(result.code));
     }
 
     bool operator==(const digest&) const = default;
@@ -139,9 +145,8 @@ digest replay(const options& cfg, const trace<Book>& input, measurements& m) {
     result.fills -= per * input.warmup * batch_size;
     // Check all residual IDs, prices and FIFO positions, outside the timer.
     book.visit_orders([&](const auto& entry) {
-        result.hash = std::rotl(result.hash, 11) ^ entry.id.value;
-        result.hash = std::rotl(result.hash, 17) ^ fold(entry.limit.value) ^
-                      (static_cast<u64>(entry.direction) << 63) ^ fold(entry.amount.value);
+        result.record(entry.id.value, static_cast<u64>(entry.direction));
+        result.record(fold(entry.limit.value), fold(entry.amount.value));
     });
     return result;
 }
