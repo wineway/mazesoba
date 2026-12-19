@@ -290,6 +290,7 @@ The caller chooses span boundaries for scheduling and committed log progress.
 
 ## Verification and performance
 
+- [Sliding window plan for the hybrid price index](docs/sliding-window-plan.md)
 - [Batch optimization plan for ready commands, sparse trees and snapshot restore](docs/batch-optimization-plan.md)
 - [Order book index optimization plan](docs/index-optimization-plan.md)
 - [SIMD options, benchmark results and reproduction](docs/simd-performance.md)
