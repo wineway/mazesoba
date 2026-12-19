@@ -42,6 +42,10 @@ enum class id_index_kind : std::uint8_t { linear, grouped };
 
 enum class maker_lookup : std::uint8_t { by_id, by_slot, home_lane, bucket };
 
+enum class hash_mode : std::uint8_t { scalar, simd };
+
+enum class prefetch_schedule : std::uint8_t { block, staggered };
+
 // Compile-time choices for sparse nodes. Unsupported targets use ordinary
 // comparisons and moves. These settings never enter a logical snapshot.
 struct tree_options {

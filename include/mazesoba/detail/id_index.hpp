@@ -14,8 +14,9 @@ struct id_location {
     std::uint32_t hash;
 };
 
-inline constexpr std::uint64_t mix_id(order_id id) noexcept {
-    auto x = id.value;
+// The same unsigned operations mix one ID or several independent lanes.
+template <class Word>
+constexpr Word mix_bits(Word x) noexcept {
     x ^= x >> 32;
     x += x << 11;
     x ^= x >> 15;
@@ -23,6 +24,10 @@ inline constexpr std::uint64_t mix_id(order_id id) noexcept {
     x ^= x >> 12;
     x ^= x >> 5;
     return x;
+}
+
+inline constexpr std::uint64_t mix_id(order_id id) noexcept {
+    return mix_bits(id.value);
 }
 
 inline void prefetch_read([[maybe_unused]] const void* address) noexcept {
@@ -45,10 +50,15 @@ public:
         : slots_(std::bit_ceil(std::size_t{capacity} * 2), entry{}, resource),
           mask_(slots_.size() - 1) {}
 
-    void prefetch(order_id id) const noexcept { prefetch_read(&slots_[mix_id(id) & mask_]); }
+    void prefetch(order_id id) const noexcept { prefetch_hash(mix_id(id)); }
+    void prefetch_hash(std::uint64_t hash) const noexcept { prefetch_read(&slots_[hash & mask_]); }
 
     [[nodiscard]] id_location lookup(order_id id, const auto& orders) const noexcept {
-        const auto hash = mix_id(id);
+        return lookup_hashed(id, orders, mix_id(id));
+    }
+
+    [[nodiscard]] id_location lookup_hashed(order_id id, const auto& orders,
+                                            std::uint64_t hash) const noexcept {
         auto bucket = hash & mask_;
         const auto tag = static_cast<std::uint32_t>(hash);
         for (;;) {

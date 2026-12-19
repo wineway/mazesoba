@@ -59,9 +59,20 @@ void run() {
         CHECK(count == capacity);
         CHECK(restored.restore(book.metadata(), stream) == snapshot_error::none);
         auto exercise = [](auto& test) {
-            for (std::uint32_t i = 1; i <= capacity; i += 2) {
-                CHECK(test.apply(cancel_order{{i}}).code == status::cancelled);
+            std::array<typename Book::command, 27> batch;
+            std::uint32_t cancelled = 0;
+            for (std::uint32_t i = 1; i <= capacity;) {
+                std::size_t n = 0;
+                while (n < batch.size() && i <= capacity) {
+                    batch[n++] = cancel_order{{i}};
+                    i += 2;
+                }
+                test.apply_ready(std::span(batch).first(n), [&](const auto& result) noexcept {
+                    CHECK(result.code == status::cancelled);
+                    ++cancelled;
+                });
             }
+            CHECK(cancelled == capacity / 2);
             for (std::uint32_t i = 1; i <= capacity; i += 2) {
                 CHECK(test.apply(order{{i}, side::sell, {i}, {1}}).code == status::accepted);
             }

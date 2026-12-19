@@ -90,10 +90,16 @@ public:
     grouped_id_index(index capacity, std::pmr::memory_resource* resource)
         : groups_(group_count(capacity), resource), mask_(groups_.size() - 1) {}
 
-    void prefetch(order_id id) const noexcept { prefetch_read(&groups_[mix_id(id) & mask_]); }
+    void prefetch(order_id id) const noexcept { prefetch_hash(mix_id(id)); }
+    void prefetch_hash(std::uint64_t hash) const noexcept { prefetch_read(&groups_[hash & mask_]); }
 
     [[nodiscard]] id_location lookup(order_id id, const auto& orders) const noexcept {
-        const auto hash = static_cast<std::uint32_t>(mix_id(id));
+        return lookup_hashed(id, orders, mix_id(id));
+    }
+
+    [[nodiscard]] id_location lookup_hashed(order_id id, const auto& orders,
+                                            std::uint64_t mixed) const noexcept {
+        const auto hash = static_cast<std::uint32_t>(mixed);
         const auto home = hash & mask_;
         auto pos = home;
         auto tag = fingerprint(hash);

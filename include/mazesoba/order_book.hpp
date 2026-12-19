@@ -3,6 +3,7 @@
 #include <mazesoba/detail/grouped_id_index.hpp>
 #include <mazesoba/detail/id_index.hpp>
 #include <mazesoba/detail/price_index.hpp>
+#include <mazesoba/detail/ready.hpp>
 #include <mazesoba/types.hpp>
 
 #include <algorithm>
@@ -111,32 +112,12 @@ public:
     template <class Sink = discard_trades>
         requires std::is_nothrow_invocable_v<Sink&, const trade&>
     [[nodiscard]] apply_result apply(const limit_order& order, Sink&& sink = {}) noexcept {
-        if (const auto code = validate_order(order); code != status::accepted) {
-            return {code};
-        }
-        const auto where = ids_.lookup(order.id, orders_);
-        if (where.slot != none) {
-            return {status::duplicate_id};
-        }
-        if (order.direction == side::buy) {
-            return execute<side::buy>(order, where, sink);
-        }
-        return execute<side::sell>(order, where, sink);
+        return apply_limit(order, detail::mix_id(order.id), sink);
     }
 
     template <class Sink = discard_trades>
     [[nodiscard]] apply_result apply(cancel_order cancel, Sink&& = {}) noexcept {
-        const auto where = ids_.lookup(cancel.id, orders_);
-        const auto slot = where.slot;
-        if (slot == none) {
-            return {status::unknown_id};
-        }
-        if (orders_[slot].direction == side::buy) {
-            remove<side::buy>(slot, where.bucket);
-        } else {
-            remove<side::sell>(slot, where.bucket);
-        }
-        return {status::cancelled};
+        return apply_cancel(cancel, detail::mix_id(cancel.id));
     }
 
     template <class Sink = discard_trades>
@@ -146,6 +127,59 @@ public:
             return apply(*order, sink);
         }
         return apply(std::get<cancel_order>(cmd));
+    }
+
+    // Apply an immutable backlog in order. Only hashes cross a command
+    // boundary. Each result follows all trades for that command, including
+    // one result for a rejection. Neither callback may re-enter the book.
+    template <hash_mode Mode = hash_mode::simd,
+              prefetch_schedule Schedule = prefetch_schedule::staggered, class ResultSink,
+              class Sink = discard_trades>
+        requires(std::is_nothrow_invocable_v<ResultSink&, const apply_result&> &&
+                 std::is_nothrow_invocable_v<Sink&, const trade&> &&
+                 (Mode == hash_mode::scalar || Mode == hash_mode::simd) &&
+                 (Schedule == prefetch_schedule::block || Schedule == prefetch_schedule::staggered))
+    void apply_ready(std::span<const command> ready, ResultSink&& on_result,
+                     Sink&& sink = {}) noexcept {
+        constexpr auto width = detail::hash_block{}.size();
+        if (ready.size() < width) {
+            for (const auto& cmd : ready) {
+                const auto result = apply(cmd, sink);
+                std::invoke(on_result, result);
+            }
+            return;
+        }
+
+        alignas(64) detail::hash_block blocks[2];
+        detail::prepare_hashes<Mode>(ready.first(width), blocks[0]);
+        unsigned current = 0;
+        while (!ready.empty()) {
+            const auto count = std::min(width, ready.size());
+            const auto ahead = std::min(width, ready.size() - count);
+            auto& next = blocks[current ^ 1];
+            if (ahead) {
+                detail::prepare_hashes<Mode>(ready.subspan(count, ahead), next);
+                if constexpr (Schedule == prefetch_schedule::block) {
+                    for (std::size_t j = 0; j < ahead; ++j) {
+                        ids_.prefetch_hash(next[j]);
+                    }
+                }
+            }
+            for (std::size_t i = 0; i < count; ++i) {
+                if constexpr (Schedule == prefetch_schedule::staggered) {
+                    if (i < ahead) {
+                        ids_.prefetch_hash(next[i]);
+                    }
+                }
+                const auto hash = blocks[current][i];
+                const auto* order = std::get_if<limit_order>(&ready[i]);
+                const auto result = order ? apply_limit(*order, hash, sink)
+                                          : apply_cancel(std::get<cancel_order>(ready[i]), hash);
+                std::invoke(on_result, result);
+            }
+            ready = ready.subspan(count);
+            current ^= 1;
+        }
     }
 
     // Canonical order: bids descending, asks ascending, FIFO within a level.
@@ -335,6 +369,35 @@ private:
         } else {
             return a < b;
         }
+    }
+
+    template <class Sink>
+    apply_result apply_limit(const limit_order& order, std::uint64_t hash, Sink& sink) noexcept {
+        if (const auto code = validate_order(order); code != status::accepted) {
+            return {code};
+        }
+        const auto where = ids_.lookup_hashed(order.id, orders_, hash);
+        if (where.slot != none) {
+            return {status::duplicate_id};
+        }
+        if (order.direction == side::buy) {
+            return execute<side::buy>(order, where, sink);
+        }
+        return execute<side::sell>(order, where, sink);
+    }
+
+    apply_result apply_cancel(cancel_order cancel, std::uint64_t hash) noexcept {
+        const auto where = ids_.lookup_hashed(cancel.id, orders_, hash);
+        const auto slot = where.slot;
+        if (slot == none) {
+            return {status::unknown_id};
+        }
+        if (orders_[slot].direction == side::buy) {
+            remove<side::buy>(slot, where.bucket);
+        } else {
+            remove<side::sell>(slot, where.bucket);
+        }
+        return {status::cancelled};
     }
 
     // A buy crosses at or above the ask. A sell crosses at or below the bid.
