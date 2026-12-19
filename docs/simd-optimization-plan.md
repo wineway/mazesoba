@@ -1,8 +1,17 @@
 # SIMD optimization plan
 
-**Start with 64-bit sparse price search.** All five phases are proposed.
-The [existing index policies](index-optimization-plan.md) and defaults remain
-unchanged. Evaluate each change independently before combining it with another.
+**All five phases are implemented and tested.** The original defaults remain
+in place. See the [API examples](../README.md#optional-price-and-maker-optimizations)
+and [measurements of the integrated implementation](simd-performance.md) for
+deployment guidance. The design and earlier prototype results follow below.
+
+| Phase | Implementation | Verification |
+|---|---|---|
+| P0-1 | [Shared node search](../include/mazesoba/detail/node_search.hpp) and [paired shifts](../include/mazesoba/detail/node_shift.hpp) | [All occupancies and move ranges](../tests/node_search.cpp), [tree mutations](../tests/tree.cpp) |
+| P0-2 | [Grouped maker locations](../include/mazesoba/detail/grouped_id_index.hpp) | [Collisions and encoding](../tests/indices.cpp), [residuals and restore](../tests/order_book.cpp) |
+| P1-1 | [Hash preparation](../include/mazesoba/detail/ready.hpp) and [ordered execution](../include/mazesoba/order_book.hpp) | [Callback stream and short batches](../tests/ready.cpp) |
+| P1-2 | [Split high and low words](../include/mazesoba/detail/node_keys.hpp) | [Exact rank and layout](../tests/node_search.cpp), [recovery](../tests/differential.cpp) |
+| P2 | [Paired replay](../benchmarks/simd_matrix.py) and [node benchmark](../benchmarks/node_search.cpp) | [Policy matrix](../tests/policies.hpp), [finite domain](../tests/exhaustive.cpp), [large replay](../tests/simd_replay.cpp), [allocation checks](../tests/allocation.cpp) |
 
 The [tree research review](simd-tree-research.md) adds experiments on
 AVX2 packing, masked shifts, node capacity and 128-bit differences. Keep

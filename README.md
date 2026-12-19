@@ -17,7 +17,9 @@ ctest --preset debug
 ./build/debug/mazesoba_example
 ```
 
-The `release` preset also builds the order book and tree benchmarks. The optional
+The `release` preset also builds the order book, tree and node search benchmarks.
+The `native` preset adds `-march=native` for local tests and benchmarks. Run its
+binaries on a CPU that supports the build target. The optional
 [container comparison](docs/containers.md#reproduce) requires Boost, Abseil and Folly.
 The `asan` preset enables AddressSanitizer and UndefinedBehaviorSanitizer.
 To embed the library in another CMake project, use
@@ -73,8 +75,8 @@ Omit the trade callback to discard individual fill reports.
 
 ## Precision and integer widths
 
-`order_book<PricePrecision, QuantityPrecision, PriceRep, QuantityRep, UseHybrid, Tree, IdIndex>`
-accepts scaled unsigned integers. The last five parameters have defaults. The caller parses
+`order_book<PricePrecision, QuantityPrecision, PriceRep, QuantityRep, UseHybrid, Tree, IdIndex, Options, Maker>`
+accepts scaled unsigned integers. Only the first two parameters are required. The caller parses
 external messages, scales the values, and checks their ranges. Read the raw integer through
 `.value`. Prices, quantities, and order IDs have distinct types. Changing a field's precision
 also changes its type.
@@ -162,6 +164,41 @@ representative command stream. Concentrated hash collisions can lengthen probe p
 for both policies.
 See the [paired results and offline trace format](docs/index-performance.md).
 
+### Optional price and maker optimizations
+
+The eighth argument is a `tree_options` value. The ninth is a `maker_lookup`
+policy. All price options default to `false` and the default maker lookup is
+`by_id`. The first seven parameters retain their previous meanings.
+
+```cpp
+using namespace mazesoba;
+using u64 = std::uint64_t;
+constexpr tree_options sparse{.simd_search = true, .masked_shifts = true};
+using fast = order_book<2, 3, u64, u64, false, tree_kind::bplus,
+                        id_index_kind::grouped, sparse, maker_lookup::bucket>;
+constexpr tree_options wide{.simd_search = true, .split_prices = true};
+using split = order_book<18, 3, uint128_t, u64, true, tree_kind::btree,
+                         id_index_kind::linear, wide>;
+```
+
+| Option | Effect |
+|---|---|
+| `simd_search` | Search 64-bit columns using AVX-512F, AVX2 or AArch64 NEON when enabled for the target. Nodes with fewer than eight live keys keep scalar search. |
+| `masked_shifts` | Use AVX-512F to shift 64-bit prices and their slots together. Direct deletion of a leaf extremum keeps ordinary moves. |
+| `split_prices` | Store 128-bit prices as two 64-bit columns. Experimental. Enable `simd_search` to vectorize column searches. |
+
+The compiler target selects the available paths. Use consistent target flags
+across translation units. Unsupported paths fall back to scalar comparisons or
+standard moves. The library target exports no CPU flags. Prices in the dense
+interval continue to use the array and bitmaps.
+
+Grouped IDs also support `by_slot`, `home_lane` and `bucket` for a fully
+filled maker. The last two store one or three bytes in existing order padding.
+Displaced home-lane entries and bucket hints above 6,291,456 orders of capacity
+fall back to a slot probe. All incoming commands still check complete IDs.
+Inspect the selected settings through `book::node_policy` and `book::maker_policy`.
+See the [paired measurements](docs/simd-performance.md) before enabling them.
+
 ## Snapshots and command replay
 
 Call `capture()` between commands to obtain an owning logical snapshot. This convenience
@@ -174,8 +211,8 @@ The application stores the snapshot and log position at the same command boundar
 persistence, encoding, ordering, and deduplication. Encode logical fields independently of
 the C++ memory layout. The target must be empty and match the snapshot version, integer
 widths, precisions, and maximum live order count. Recovery can change the tree type, hybrid
-setting, dense range, and ID index. These choices leave command, trade, and snapshot types
-unchanged.
+setting, dense range, ID index, node layout and maker lookup. These choices
+leave command, trade and snapshot types unchanged. Restore rebuilds all hints.
 
 ```cpp
 book orders({.max_orders = 100'000});
@@ -215,10 +252,41 @@ Process a lone command immediately. Choose a distance with the order book benchm
 using `--prefetch=0` as the control. Distances are measured in commands, and the timer
 includes the hints. The [example](examples/matching.cpp) checks each replay result.
 
+### Applying ready commands
+
+`apply_ready` takes a span of already available commands, a required result
+callback and an optional trade callback. Both callbacks must be `noexcept`.
+It emits trades in execution order, then one result per command, including
+rejections. It continues through the entire span. Each callback reference
+is valid only for that invocation. Keep the input immutable and avoid
+re-entry or suspension for the duration of the call.
+
+```cpp
+using namespace mazesoba;
+using book = order_book<2, 3>;
+book orders({.max_orders = 100'000});
+const std::array<book::command, 3> ready{
+    book::limit_order{{1}, side::sell, {10'000}, {125}},
+    book::limit_order{{2}, side::buy, {10'100}, {200}},
+    cancel_order{{2}}};
+std::array<book::apply_result, ready.size()> results{};
+std::size_t i = 0;
+orders.apply_ready(ready, [&](const auto& r) noexcept { results[i++] = r; });
+```
+
+The call uses two fixed eight-hash buffers on the stack. It never waits for
+more commands. Short inputs use individual `apply` calls. The default
+`apply_ready<hash_mode::simd, prefetch_schedule::staggered>` hints one next-block
+ID per command. Select `hash_mode::scalar` to prepare scalar hashes or
+`prefetch_schedule::block` to issue all next-block hints together. Every probe
+uses the current book, so cancellations and ID reuse within the span are safe.
+The caller chooses span boundaries for scheduling and committed log progress.
+
 ## Verification and performance
 
 - [Order book index optimization plan](docs/index-optimization-plan.md)
-- [SIMD optimization plan and prototype results](docs/simd-optimization-plan.md)
+- [SIMD options, benchmark results and reproduction](docs/simd-performance.md)
+- [SIMD implementation plan and prototype results](docs/simd-optimization-plan.md)
 - [SIMD research for B+ trees and B-trees, including search, shifts and compression](docs/simd-tree-research.md)
 - [Index policies, prefetch distances and trace replay](docs/index-performance.md)
 - [State transitions and proof goals for Lean](docs/semantics.md)
