@@ -87,4 +87,24 @@ theorem trim_ok (r : Rep cfg b s) (live : x ∈ (b.lane d).items)
       have keep := Rows.top_erase_other v.index.sorted existing other
       exact ⟨_, rfl, complete idx _ valid edit (by rw [edit, keep])⟩
 
+variable {xRow : Row} {a : Creation p cfg.priceWidth}
+
+theorem trim_charge (r : Rep cfg b s) (live : xRow ∈ (b.lane d).index.rows) (items : List Item)
+    (done : trim b d xRow items = some a) : a.index.nodes ≤ (b.lane d).index.nodes := by
+  simp only [trim, (r.lane d).cache] at done
+  split at done
+  · cases done; exact Nat.le_refl _
+  · cases h : b.levels.release xRow.slot with
+    | none => rw [h] at done; contradiction
+    | some pool =>
+      rw [h] at done
+      dsimp only at done
+      split at done
+      next top =>
+        obtain ⟨idx, edit, rfl⟩ := Option.map_eq_some.mp done
+        exact Index.decrease (r.lane d).index live (by simp [top]) edit
+      next other =>
+        obtain ⟨idx, edit, rfl⟩ := Option.map_eq_some.mp done
+        exact Index.decrease (r.lane d).index live (by simp) edit
+
 end Mazesoba.Storage

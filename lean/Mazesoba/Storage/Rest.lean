@@ -1,4 +1,4 @@
-import Mazesoba.Storage.Create
+import Mazesoba.Storage.Allocation
 
 namespace Mazesoba.Storage
 
@@ -91,7 +91,7 @@ theorem rest_ok (r : Rep cfg b s) (clear : ∀ y ∈ s.side d.flip, before d o.p
     fun mem => fresh ((ids_sides ..).mp mem)
   have cap := size_sides s d
   have good := good_enqueue (r.wf.sides d) valid ids (by omega) clear
-  obtain ⟨level, create, ok⟩ := get_level_ok r room valid.1.2.1 d
+  obtain ⟨level, create, ok, _⟩ := get_level_allocates r room valid.1.2.1 d
   obtain ⟨slot, orders, alloc, pool, free, _⟩ := Pool.acquire_ok (r.orders d)
     (by rw [List.length_map, r.item_count]; exact room)
   let item : Item := ⟨slot, o⟩
