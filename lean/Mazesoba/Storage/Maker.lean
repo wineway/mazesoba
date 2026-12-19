@@ -46,7 +46,7 @@ theorem peek_head (r : Rep cfg b s) (head : s.side d = m :: ms) :
 
 def removeMaker (cfg : Config) (b : Impl p cfg.priceWidth) (d : Side) (x : Item) :=
   let hint := Id.makerHint p.ids cfg.capacity b.ids x.slot
-  (Id.maker p.ids cfg.capacity b.ids x.order.id x.slot hint).bind
+  (Id.makerWith p cfg.capacity b.ids x.order.id x.slot hint).bind
     (fun cell => remove cfg b d x cell)
 
 theorem maker_removed (r : Rep cfg b s) (head : s.side d = m :: ms)
@@ -61,7 +61,7 @@ theorem maker_removed (r : Rep cfg b s) (head : s.side d = m :: ms)
   rw [key, slot] at hit
   obtain ⟨out, done, valid, stable⟩ := remove_ok r mem exists' link
   rw [order, erase_head r.wf head] at valid
-  exact ⟨out, by simp [removeMaker, hit, done], valid, stable⟩
+  exact ⟨out, by simp [removeMaker, Id.maker_equiv r.ids, hit, done], valid, stable⟩
 
 /-- A partial fill writes only the head quantity. No link, slot, hint or
 cached level changes. -/

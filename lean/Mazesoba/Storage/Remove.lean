@@ -100,7 +100,7 @@ theorem remove_ok (r : Rep cfg b s) (live : x ∈ (b.lane d).items)
 
 def applyCancel (cfg : Config) (b : Impl p cfg.priceWidth) (id hash : Nat) :
     Option (Impl p cfg.priceWidth × Status) :=
-  match Id.lookupHash p.ids cfg.capacity b.ids id hash with
+  match Id.lookupWith p cfg.capacity b.ids id hash with
   | none => none
   | some (.miss _) => some (b, .unknown_id)
   | some (.hit c) =>
@@ -119,11 +119,11 @@ theorem apply_cancel (r : Rep cfg b s) (id : Nat) :
     have eq : id = x.order.id := key.symm.trans (congrArg Binding.id link)
     unfold Id.lookup at hit
     refine ⟨out, ?_, ?_⟩
-    · simp [applyCancel, hit, slot, read_slot r hx, done, cancel, present, silent]
+    · simp [applyCancel, Id.lookup_equiv r.ids, hit, slot, read_slot r hx, done, cancel, present, silent]
     · rw [cancel, if_pos present, eq]; exact valid
   · obtain ⟨addr, miss, _⟩ := r.fresh present
     unfold Id.lookup at miss
-    exact ⟨b, by simp [applyCancel, miss, cancel, present, silent],
+    exact ⟨b, by simp [applyCancel, Id.lookup_equiv r.ids, miss, cancel, present, silent],
       by simpa [cancel, present, silent] using r⟩
 
 end Mazesoba.Storage
