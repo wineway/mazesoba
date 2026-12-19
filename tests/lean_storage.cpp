@@ -3,13 +3,20 @@
 #include <mazesoba/detail/bplus_tree.hpp>
 #include <mazesoba/detail/btree.hpp>
 #include <mazesoba/detail/grouped_id_index.hpp>
+#include <mazesoba/detail/id_index.hpp>
+#include <mazesoba/types.hpp>
 
+#include <algorithm>
 #include <array>
+#include <cstdint>
 #include <fstream>
+#include <iterator>
+#include <memory_resource>
 #include <numeric>
 #include <random>
 #include <set>
 #include <string_view>
+#include <type_traits>
 
 // Test-only observations below the order book API. Exact bucket numbers and
 // live node counts catch representation drift before a public result changes.
