@@ -1,4 +1,5 @@
 #include "check.hpp"
+#include "lean_trace.hpp"
 #include "policies.hpp"
 #include "reference.hpp"
 
@@ -10,6 +11,7 @@
 // permutations of any same-price queue. Compare every outgoing transition
 // with the reference, and check volume identities independently of it.
 namespace {
+test::lean_trace* trace = nullptr;
 using namespace mazesoba;
 template <class Price, class Quantity>
 struct domain {
@@ -38,6 +40,13 @@ struct domain {
         header.order_count = static_cast<std::uint32_t>(state.size());
         CHECK(actual.restore(header, state) == snapshot_error::none);
 
+        if constexpr (Hybrid && Tree == tree_kind::bplus && IdIndex == id_index_kind::linear &&
+                      !Tuned) {
+            if (trace) {
+                trace->start(actual);
+                trace->restore(header, state, snapshot_error::none, actual);
+            }
+        }
         const auto [expected, trades] = std::visit([&](auto c) { return model.apply(c); }, cmd);
         std::size_t n = 0;
         Quantity filled = 0;
@@ -48,6 +57,18 @@ struct domain {
         CHECK(result == expected && n == trades.size() && filled == result.filled.value);
         const auto after = actual.capture();
         CHECK(after.orders == model.orders());
+        for (unsigned i = 0; i < 3; ++i) {
+            const auto pos = std::ranges::find(after.orders, order_id{i}, &order::id);
+            const auto found = actual.find({i});
+            CHECK((pos == after.orders.end()) == !found.has_value());
+            CHECK(!found || *found == *pos);
+        }
+        if constexpr (Hybrid && Tree == tree_kind::bplus && IdIndex == id_index_kind::linear &&
+                      !Tuned) {
+            if (trace) {
+                trace->command(cmd, result, trades, actual);
+            }
+        }
         CHECK(!actual.best_bid() || !actual.best_ask() || *actual.best_bid() < *actual.best_ask());
         if (result.code == status::accepted) {
             const auto input = std::get<order>(cmd).amount.value;
@@ -112,10 +133,15 @@ struct domain {
 };
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    test::lean_trace output(argc, argv);
+    if (output) {
+        trace = &output;
+    }
     using u64 = std::uint64_t;
     domain<u64, u64>::run();
     domain<u64, uint128_t>::run();
     domain<uint128_t, u64>::run();
     domain<uint128_t, uint128_t>::run();
+    output.close();
 }

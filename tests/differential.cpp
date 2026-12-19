@@ -1,4 +1,5 @@
 #include "check.hpp"
+#include "lean_trace.hpp"
 #include "policies.hpp"
 #include "reference.hpp"
 
@@ -9,6 +10,8 @@
 using namespace mazesoba;
 using u64 = std::uint64_t;
 using u128 = uint128_t;
+
+static test::lean_trace* trace = nullptr;
 
 template <class Book>
 void compare_book(const Book& book, const std::vector<typename Book::limit_order>& expected,
@@ -57,10 +60,23 @@ void run(u64 seed, unsigned capacity, unsigned steps, bool wide) {
                  static_cast<unsigned long long>(seed), capacity, steps, wide, Tuned,
                  static_cast<unsigned long long>(checkpoint));
 
+    constexpr bool export_log = !Tuned && IdIndex == id_index_kind::linear;
+    if constexpr (export_log) {
+        if (trace) {
+            trace->start(hybrid);
+        }
+    }
     for (unsigned step = 0; step < steps; ++step) {
         if (step == checkpoint) {
             CHECK(replay.restore(pure_btree.capture()) == snapshot_error::none);
             CHECK(replay.capture() == tree.capture());
+            if constexpr (export_log) {
+                if (trace) {
+                    trace->start(replay);
+                    trace->restore(replay.metadata(), replay.capture().orders, snapshot_error::none,
+                                   replay);
+                }
+            }
         }
         // Alternate passive accumulation, random crosses and cancellation
         // bursts. Reusing the small ID domain creates duplicates and misses.
@@ -128,6 +144,11 @@ void run(u64 seed, unsigned capacity, unsigned steps, bool wide) {
         verify(tree);
         verify(hybrid_btree);
         verify(pure_btree);
+        if constexpr (export_log) {
+            if (trace) {
+                trace->command(cmd, expected, fills, hybrid);
+            }
+        }
         if (step >= checkpoint) {
             replay.prefetch(cmd);
             verify(replay);
@@ -152,9 +173,14 @@ void suite() {
     suite<P, Q, id_index_kind::grouped, true>();
 }
 
-int main() {
+int main(int argc, char** argv) {
+    test::lean_trace output(argc, argv);
+    if (output) {
+        trace = &output;
+    }
     suite<u64, u64>();
     suite<u64, u128>();
     suite<u128, u64>();
     suite<u128, u128>();
+    output.close();
 }

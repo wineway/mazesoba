@@ -1,0 +1,14 @@
+name = "mazesoba"
+version = "0.1.0"
+defaultTargets = ["Mazesoba", "oracle"]
+
+[leanOptions]
+autoImplicit = false
+warningAsError = true
+
+[[lean_lib]]
+name = "Mazesoba"
+
+[[lean_exe]]
+name = "oracle"
+root = "Main"
