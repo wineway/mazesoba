@@ -53,7 +53,9 @@ private theorem segment (old : Rows.Strict (ls ++ xs ++ rs))
 def put (z : Index p w) (x : Row) : Option (Index p w) :=
   match p.zone x.key with
   | .low => (z.low.put x).map fun l => {z with low := l}
-  | .dense => some {z with cells := Sparse.write x z.cells}
+  | .dense => some {z with
+      cells := Sparse.write x z.cells
+      image := Dense.add p z.image x z.cells}
   | .high => (z.high.put x).map fun u => {z with high := u}
 
 theorem put_ok (h : z.OK) (bound : x.key < 2^w.bits) :
@@ -69,21 +71,23 @@ theorem put_ok (h : z.OK) (bound : x.key < 2^w.bits) :
     rw [zone, range] at place
     obtain ⟨l, eq, ok, changeRows, _⟩ := Sparse.put_ok h.low bound
     have valid : OK {z with low := l} :=
-      ⟨ok, by rw [changeRows]; exact h.below.write zone, h.dense, h.high, h.above⟩
+      ⟨ok, by rw [changeRows]; exact h.below.write zone, h.dense, h.high, h.above, h.marks⟩
     refine ⟨_, by rw [eq]; rfl, valid, ?_⟩
     have next := valid.sorted
     simp only [rows, changeRows, List.append_assoc] at next old place ⊢
     exact segment (ls := []) (rs := z.cells ++ z.high.rows) old next place
   | dense =>
     rw [zone, range] at place
-    have valid : OK {z with cells := Sparse.write x z.cells} :=
-      ⟨h.low, h.below, h.dense.put bound zone, h.high, h.above⟩
+    have valid : OK {z with
+        cells := Sparse.write x z.cells
+        image := Dense.add p z.image x z.cells} :=
+      ⟨h.low, h.below, h.dense.put bound zone, h.high, h.above, h.marks.add h.dense zone⟩
     exact ⟨_, rfl, valid, segment old valid.sorted place⟩
   | high =>
     rw [zone, range] at place
     obtain ⟨u, eq, ok, changeRows, _⟩ := Sparse.put_ok h.high bound
     have valid : OK {z with high := u} :=
-      ⟨h.low, h.below, h.dense, ok, by rw [changeRows]; exact h.above.write zone⟩
+      ⟨h.low, h.below, h.dense, ok, by rw [changeRows]; exact h.above.write zone, h.marks⟩
     refine ⟨_, by rw [eq]; rfl, valid, ?_⟩
     have next := valid.sorted
     simp only [rows, changeRows] at next old place ⊢
@@ -123,13 +127,15 @@ def after (z : Index p w) (d : Side) (x : Row) :=
   | .low => (Rows.top d z.low.rows).or (z.best d)
   | .high => (Rows.top d z.high.rows).or (z.best d)
   | .dense =>
-    (Dense.pop p d x z.cells).or
+    (Dense.readNext p z.image d x z.cells).or
       (Rows.top d (if d = Side.buy then z.low.rows else z.high.rows))
 
 def remove (z : Index p w) (x : Row) (endpoint : Option Side) : Option (Index p w) :=
   match p.zone x.key with
   | .low => (prune z.low x.key endpoint).map fun l => {z with low := l}
-  | .dense => some {z with cells := Rows.erase x.key z.cells}
+  | .dense => some {z with
+      cells := Rows.erase x.key z.cells
+      image := z.image.change p.width false (Dense.bit p x)}
   | .high => (prune z.high x.key endpoint).map fun u => {z with high := u}
 
 theorem remove_ok {endpoint : Option Side} (h : z.OK) (live : x ∈ z.rows)
@@ -149,12 +155,14 @@ theorem remove_ok {endpoint : Option Side} (h : z.OK) (live : x ∈ z.rows)
     have keepMid := Rows.no_other h.dense.range zone (by decide)
     have keepHigh := Rows.no_other h.above zone (by decide)
     refine ⟨{z with low := l}, by simp [eq], ⟨good, by rw [edit]; exact h.below.erase _,
-      h.dense, h.high, h.above⟩, ?_, keepMid.symm, edit, keepHigh.symm⟩
+      h.dense, h.high, h.above, h.marks⟩, ?_, keepMid.symm, edit, keepHigh.symm⟩
     simp [rows, keepMid, keepHigh, edit]
   | dense =>
+    rw [zone, range] at routed
     have keepLow := Rows.no_other h.below zone (by decide)
     have keepHigh := Rows.no_other h.above zone (by decide)
-    refine ⟨_, rfl, ⟨h.low, h.below, h.dense.erase _, h.high, h.above⟩, ?_, rfl,
+    refine ⟨_, rfl, ⟨h.low, h.below, h.dense.erase _, h.high, h.above,
+      h.marks.remove h.dense routed⟩, ?_, rfl,
       keepLow.symm, keepHigh.symm⟩
     simp [rows, keepLow, keepHigh]
   | high =>
@@ -163,7 +171,7 @@ theorem remove_ok {endpoint : Option Side} (h : z.OK) (live : x ∈ z.rows)
     have keepMid := Rows.no_other h.dense.range zone (by decide)
     have keepLow := Rows.no_other h.below zone (by decide)
     refine ⟨{z with high := u}, by simp [eq], ⟨h.low, h.below, h.dense, good,
-      by rw [edit]; exact h.above.erase _⟩, ?_, keepMid.symm, keepLow.symm, edit⟩
+      by rw [edit]; exact h.above.erase _, h.marks⟩, ?_, keepMid.symm, keepLow.symm, edit⟩
     simp [rows, keepMid, keepLow, edit]
 
 private theorem preceding_high (h : z.OK) (best : Rows.top .buy z.rows = some x)
@@ -195,6 +203,7 @@ theorem pop_best (h : z.OK) (fit : p.width ≤ sentinel) (best : Rows.top d z.ro
   | dense =>
     have top := h.routed_top best
     rw [zone, range] at top
+    rw [Dense.read_next ok.marks]
     simp only [mid, Dense.pop_ok h.dense fit top, rows, Rows.top_append, low, high]
     cases d with
     | buy =>

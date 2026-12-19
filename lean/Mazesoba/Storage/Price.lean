@@ -1,4 +1,4 @@
-import Mazesoba.Storage.Visit
+import Mazesoba.Storage.DenseImage
 
 namespace Mazesoba.Storage
 
@@ -8,6 +8,7 @@ structure Index (p : Policy) (w : Width) where
   low : Sparse p w
   cells : Rows
   high : Sparse p w
+  image : Bitmap.Image
   deriving Repr
 
 namespace Index
@@ -20,15 +21,16 @@ structure OK (z : Index p w) : Prop where
   dense : Dense.OK p w z.cells
   high : z.high.OK
   above : Within p .high z.high.rows
+  marks : Dense.Tracks p z.cells z.image
 
 def rows (z : Index p w) := z.low.rows ++ z.cells ++ z.high.rows
 
-def blank (p : Policy) (w : Width) : Index p w := ⟨.blank p w, [], .blank p w⟩
+def blank (p : Policy) (w : Width) : Index p w := ⟨.blank p w, [], .blank p w, {}⟩
 
 theorem blank_ok (p : Policy) (w : Width) : (blank p w).OK :=
   ⟨Sparse.blank_ok .., by simp [blank, Sparse.blank, Within],
     ⟨.nil, by simp [blank, Rows.Bounded], by simp [blank, Within]⟩, Sparse.blank_ok ..,
-    by simp [blank, Sparse.blank, Within]⟩
+    by simp [blank, Sparse.blank, Within], Bitmap.Image.blank _⟩
 
 theorem OK.sorted (h : z.OK) : Rows.Strict z.rows := by
   refine Rows.Strict.append ?_ h.high.sorted ?_
@@ -108,7 +110,7 @@ theorem fetch_ok (h : z.OK) (bound : q < 2^w.bits) :
   | dense => simp [Dense.get, Nat.add_sub_of_le (dense_iff.mp eq).2.1, range]
 
 def best (z : Index p w) (d : Side) : Option Row :=
-  let middle := Dense.best p d z.cells
+  let middle := Dense.readBest p z.image d z.cells
   if d = .buy then
     (Rows.top d z.high.rows).or (middle.or (Rows.top d z.low.rows))
   else
@@ -116,14 +118,14 @@ def best (z : Index p w) (d : Side) : Option Row :=
 
 theorem best_ok (h : z.OK) (fit : p.width ≤ sentinel) (d : Side) :
     z.best d = Rows.top d z.rows := by
-  rw [best, Dense.best_ok h.dense fit]
+  rw [best, Dense.read_best h.marks, Dense.best_ok h.dense fit]
   cases d <;> simp only [rows, Rows.top_append, if_true, reduceCtorEq, if_false]
 
 /-- Validate the two leaf caches by walking to the actual endpoint runs. -/
 def readBest (z : Index p w) (d : Side) : Option (Option Row) := do
   let lo ← z.low.best d
   let hi ← z.high.best d
-  let mid := Dense.best p d z.cells
+  let mid := Dense.readBest p z.image d z.cells
   return if d = .buy then hi.or (mid.or lo) else (lo.or mid).or hi
 
 theorem read_best (h : z.OK) (fit : p.width ≤ sentinel) (d : Side) :
@@ -133,13 +135,13 @@ theorem read_best (h : z.OK) (fit : p.width ≤ sentinel) (d : Side) :
 
 def visit (z : Index p w) (d : Side) : Option Rows := do
   let lo ← z.low.visit d
-  let mid ← Dense.visit p d z.cells
+  let mid ← Dense.readAll p z.image d z.cells
   let hi ← z.high.visit d
   return if d = .buy then hi ++ mid ++ lo else lo ++ mid ++ hi
 
 theorem visit_ok (h : z.OK) (fit : p.width ≤ sentinel) (d : Side) :
     z.visit d = some (Rows.visit d z.rows) := by
-  rw [visit, Sparse.visit_ok h.low, Dense.visit_ok h.dense fit, Sparse.visit_ok h.high]
+  rw [visit, Sparse.visit_ok h.low, Dense.read_all h.marks h.dense, Dense.visit_ok h.dense fit, Sparse.visit_ok h.high]
   cases d <;> simp [rows, Rows.visit]
 
 def trees (z : Index p w) := if p.hybrid then [z.low,z.high] else [z.high]

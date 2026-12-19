@@ -20,6 +20,7 @@ the audit. Theorem checking itself uses the Lean kernel. -/
 #print axioms Mazesoba.Storage.Id.Fields.lookup_ok
 #print axioms Mazesoba.Storage.Id.Fields.maker_ok
 #print axioms Mazesoba.Storage.Node.lower_rank
+#print axioms Mazesoba.Storage.Bitmap.Image.change_ok
 #print axioms Mazesoba.Storage.Index.pop_best
 #print axioms Mazesoba.Storage.concrete_ok
 #print axioms Mazesoba.Storage.exec_refines_step
@@ -127,6 +128,15 @@ example {z : Sparse p w} {x : Row} (h : z.OK) (bound : x.key < 2^w.bits) :
     ∃ out, z.put x = some out ∧ out.OK ∧ out.rows = Sparse.write x z.rows ∧
       z.root.shape.nodes + (if z.root.shape.used = 2*p.kind.degree w then 2 else 0) ≤
         out.root.shape.nodes := Sparse.put_ok h bound
+
+example {a : Bitmap.Image} {m : Bitmap.Mark} {width : Nat}
+    (valid : a.Valid (Bitmap.depth width) m) (set : Bool) (x : Nat) :
+    (a.change width set x).Valid (Bitmap.depth width) (Bitmap.alter set m x) :=
+  Bitmap.Image.change_ok valid set x
+
+example {z : Index p w} (h : z.OK) :
+    ∀ i, i < Bitmap.depth p.width → ∀ j,
+      z.image.read i j = Bitmap.word (Bitmap.marked (Dense.support p z.cells)) i j := h.marks
 
 example {z : Index p w} {d : Side} {x : Row} (h : z.OK)
     (fit : p.width ≤ sentinel) (best : Rows.top d z.rows = some x) :
@@ -275,6 +285,13 @@ run_cmd do
     ``Mazesoba.Storage.Bitmap.summary, ``Mazesoba.Storage.Bitmap.alter_ok,
     ``Mazesoba.Storage.Bitmap.depth_bounds, ``Mazesoba.Storage.Bitmap.best_ok,
     ``Mazesoba.Storage.Bitmap.pop_ok, ``Mazesoba.Storage.Bitmap.visit_ok,
+    ``Mazesoba.Storage.Bitmap.edit_bit, ``Mazesoba.Storage.Bitmap.word_alter,
+    ``Mazesoba.Storage.Bitmap.Image.propagate_ok, ``Mazesoba.Storage.Bitmap.Image.change_ok,
+    ``Mazesoba.Storage.Bitmap.level_count, ``Mazesoba.Storage.Bitmap.layout,
+    ``Mazesoba.Storage.Bitmap.address_safe, ``Mazesoba.Storage.Bitmap.selected_safe,
+    ``Mazesoba.Storage.Bitmap.Image.best_ok, ``Mazesoba.Storage.Bitmap.Image.pop_ok,
+    ``Mazesoba.Storage.Bitmap.Image.visit_ok, ``Mazesoba.Storage.Dense.read_all,
+    ``Mazesoba.Storage.Dense.Tracks.add, ``Mazesoba.Storage.Dense.Tracks.remove,
     ``Mazesoba.Storage.dense_safe, ``Mazesoba.Storage.dense_sub,
     ``Mazesoba.Storage.Dense.insert_bit, ``Mazesoba.Storage.Dense.erase_bit,
     ``Mazesoba.Storage.Index.tree_only, ``Mazesoba.Storage.Index.read_best,

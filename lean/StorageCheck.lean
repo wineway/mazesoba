@@ -99,7 +99,8 @@ def idStep (p : Policy) (n : Nat) (xs : Id.Table) (saved : Id.Fields) (fields : 
     let some next := Id.Fields.release p.ids n saved x | throw "decrement fault"
     return (out, next)
 
-def bitmapStep (width : Nat) (xs : List Nat) (fields : List String) : Check (List Nat) := do
+def bitmapStep (width : Nat) (xs : List Nat) (image : Bitmap.Image) (fields : List String) :
+    Check (List Nat × Bitmap.Image) := do
   let [op, index, lo, hi] := fields | throw "malformed bitmap operation"
   let i ← number index
   unless op == "Q" || i < width do throw "bitmap index exceeds width"
@@ -110,26 +111,32 @@ def bitmapStep (width : Nat) (xs : List Nat) (fields : List String) : Check (Lis
     | _ => throw "unknown bitmap operation"
   let low ← number lo
   let high ← number hi
+  let next := if op == "Q" then image else image.change width (op == "S") i
   if op != "Q" then
     let after := Bitmap.alter (op == "S") (Bitmap.marked xs) i
     for h in [:Bitmap.depth width] do
       let g := Bitmap.group (h+1) i
-      unless Bitmap.word after h g = Bitmap.word (Bitmap.marked out) h g do
+      unless next.read h g = Bitmap.word after h g &&
+          next.read h g = Bitmap.word (Bitmap.marked out) h g do
         throw "bitmap path mismatch"
+  let sorted := out.mergeSort
   for d in [Side.buy, .sell] do
     let expected := if d = .buy then high else low
-    unless (Bitmap.best d width out).getD sentinel = expected do throw "bitmap best mismatch"
+    unless (next.best d width).getD sentinel = expected &&
+        next.best d width = Bitmap.best d width out do throw "bitmap best mismatch"
+    unless next.visit d (Bitmap.depth width) 0 = (if d = .buy then sorted.reverse else sorted) do
+      throw "bitmap walk mismatch"
     if (d = .buy && op == "R") || (d = .sell && op == "L") then
-      unless Bitmap.best d width xs = some i &&
-          (Bitmap.pop d width i out).getD sentinel = expected do throw "bitmap pop mismatch"
-  return out
+      unless image.best d width = some i && next.pop d width i = Bitmap.pop d width i out &&
+          (next.pop d width i).getD sentinel = expected do throw "bitmap pop mismatch"
+  return (out, next)
 
 inductive Fixture where
   | start
   | tree (p : Policy) (w : Width) (z : Sparse p w) (cap : Nat) (arena : Arena.State)
       (deep splitHit : Bool)
   | ids (p : Policy) (n : Nat) (xs : Id.Table) (stored : Id.Fields)
-  | bits (width : Nat) (xs : List Nat)
+  | bits (width : Nat) (xs : List Nat) (image : Bitmap.Image)
 
 def finishCase (state : Fixture) : Check Unit := do
   match state with
@@ -138,7 +145,7 @@ def finishCase (state : Fixture) : Check Unit := do
     unless deep && splitHit && z.rows.isEmpty && z.root.nodes == 0 && arena.pool.size == 0 do
       throw "missing multilevel tree, hit split or root contraction"
   | .ids _ _ xs _ => unless xs.isEmpty do throw "live IDs at end of case"
-  | .bits _ xs => unless xs.isEmpty do throw "occupied bits at end of case"
+  | .bits _ xs _ => unless xs.isEmpty do throw "occupied bits at end of case"
 
 def advance (state : Fixture) (tokens : List String) : Check Fixture := do
   match tokens with
@@ -165,7 +172,7 @@ def advance (state : Fixture) (tokens : List String) : Check Fixture := do
     return .ids {ids, search := .neon} (← number capacity) [] .clear
   | ["B", width] =>
     finishCase state
-    return .bits (← number width) []
+    return .bits (← number width) [] {}
   | _ =>
     match state with
     | .start => throw "missing structure header"
@@ -183,7 +190,9 @@ def advance (state : Fixture) (tokens : List String) : Check Fixture := do
         for g in [:p.ids.groups n] do
           unless next.count g = Id.overflow p.ids n out g do throw "group counter mismatch"
       return .ids p n out next
-    | .bits width xs => return .bits width (← bitmapStep width xs tokens)
+    | .bits width xs image =>
+      let (out, next) ← bitmapStep width xs image tokens
+      return .bits width out next
 
 def checkFile (path : String) : IO Unit := do
   let file ← IO.FS.Handle.mk path .read
