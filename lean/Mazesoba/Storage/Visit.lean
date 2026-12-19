@@ -113,16 +113,6 @@ theorem visit_ok {d : Side} {xs : List Nat} {w : Nat} (fit : w ≤ sentinel)
 
 end Bitmap
 
-theorem map_fetch {α β : Type} {get : β → Option α} {key : α → β} {xs : List α}
-    (all : ∀ x ∈ xs, get (key x) = some x) : (xs.map key).mapM get = some xs := by
-  induction xs with
-  | nil => rfl
-  | cons a xs ih =>
-    have one := all a (by simp)
-    have rest := ih (fun x hx => all _ (by simp [hx]))
-    rw [List.map_cons, List.mapM_cons, one, rest]
-    rfl
-
 namespace Dense
 
 def visit (p : Policy) (d : Side) (xs : Rows) : Option Rows :=

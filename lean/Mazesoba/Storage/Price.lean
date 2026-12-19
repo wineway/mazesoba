@@ -119,6 +119,18 @@ theorem best_ok (h : z.OK) (fit : p.width ≤ sentinel) (d : Side) :
   rw [best, Dense.best_ok h.dense fit]
   cases d <;> simp only [rows, Rows.top_append, if_true, reduceCtorEq, if_false]
 
+/-- Validate the two leaf caches by walking to the actual endpoint runs. -/
+def readBest (z : Index p w) (d : Side) : Option (Option Row) := do
+  let lo ← z.low.best d
+  let hi ← z.high.best d
+  let mid := Dense.best p d z.cells
+  return if d = .buy then hi.or (mid.or lo) else (lo.or mid).or hi
+
+theorem read_best (h : z.OK) (fit : p.width ≤ sentinel) (d : Side) :
+    z.readBest d = some (Rows.top d z.rows) := by
+  rw [readBest, Sparse.best_ok h.low, Sparse.best_ok h.high, ← best_ok h fit d]
+  rfl
+
 def visit (z : Index p w) (d : Side) : Option Rows := do
   let lo ← z.low.visit d
   let mid ← Dense.visit p d z.cells

@@ -147,3 +147,17 @@ theorem free_stack {n : Nat} {p : Pool} (h : Pool.OK n p xs) :
   walk (List.pairwise_append.mp h.nodup).2.1
 
 end Mazesoba.Storage.Chain
+
+namespace Mazesoba.Storage
+
+theorem map_fetch {α β : Type} {get : β → Option α} {key : α → β} {xs : List α}
+    (all : ∀ x ∈ xs, get (key x) = some x) : (xs.map key).mapM get = some xs := by
+  induction xs with
+  | nil => rfl
+  | cons a xs ih =>
+    have one := all a (by simp)
+    have rest := ih (fun x hx => all _ (by simp [hx]))
+    rw [List.map_cons, List.mapM_cons, one, rest]
+    rfl
+
+end Mazesoba.Storage

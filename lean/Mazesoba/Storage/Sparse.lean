@@ -1,4 +1,4 @@
-import Mazesoba.Storage.Rebalance
+import Mazesoba.Storage.Extrema
 
 namespace Mazesoba.Storage
 
@@ -38,7 +38,7 @@ def lower (z : Sparse p w) (q : Nat) : Option Nat :=
 def find (z : Sparse p w) (q : Nat) : Option (Option Row) :=
   (z.lower q).map fun i => Rows.exactAt q i z.rows
 
-def visit (z : Sparse p w) (side : Side) : Option Rows := Tree.walk z.root z.rows side
+def visit (z : Sparse p w) (side : Side) : Option Rows := Tree.indexWalk z.root z.rows side
 
 theorem lower_ok (h : z.OK) (bound : q < 2^w.bits) :
     z.lower q = some (Rows.index q z.rows) := by
@@ -54,7 +54,13 @@ theorem find_ok (h : z.OK) (bound : q < 2^w.bits) :
 
 theorem visit_ok (h : z.OK) (side : Side) :
     z.visit side = some (Rows.visit side z.rows) :=
-  Tree.walk_ok (degree p w) (pad p) h.root h.count side
+  Tree.index_walk (degree p w) (pad p) h.root h.count side
+
+def best (z : Sparse p w) (side : Side) : Option (Option Row) :=
+  Tree.extreme z.root z.rows side
+
+theorem best_ok (h : z.OK) (side : Side) : z.best side = some (Rows.top side z.rows) :=
+  Tree.extreme_ok (degree p w) (pad p) h.root h.count side
 
 /-- A hit keeps the stored row. Only a miss invokes the level allocator
 in the caller, which supplies the missing row's slot. -/
