@@ -42,7 +42,8 @@ struct options {
     std::string_view trace_path;
     std::string_view dense_start;
     unsigned orders = 100000;
-    unsigned order_slots = 0;
+    // In the ordinary driver an explicit zero requests the automatic shared budget.
+    std::optional<unsigned> order_slots;
     std::optional<unsigned> live;
     unsigned ops = 131072;
     unsigned hit = 90;

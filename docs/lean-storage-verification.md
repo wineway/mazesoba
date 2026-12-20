@@ -34,11 +34,11 @@ For moving bounds, [`tracked_restart`](#sliding-windows) extends this result
 to the circular price index and the adaptive sampling clock.
 
 [`default_book`](../lean/Mazesoba/Storage/History.lean) models 64-bit fields,
-a hybrid B+ tree, linear IDs, scalar search and hashing, and shared order
-blocks with an automatic slot budget. It derives the initial representation
+a hybrid B+ tree, linear IDs, scalar search and hashing, and a flat pool
+with one slot per possible live order. It derives the initial representation
 from the configuration and handles any finite command sequence.
-The [shared block proof](#shared-order-blocks) covers both the default
-and every valid explicit budget.
+The [shared block proof](#shared-order-blocks) covers the optional shared
+pool with its automatic budget and every valid explicit budget.
 The [sliding window proof](#sliding-windows) treats maintenance as a
 separate transition on an already represented book.
 
@@ -110,7 +110,7 @@ starts both policies empty. It proves equality of the event streams, sizes,
 best prices, ID lookups, ordered visits and snapshots. Their slot numbers
 can differ.
 
-For example, a book with capacity four gets ten usable slots by default.
+For example, the automatic shared budget gives a capacity-four book ten slots.
 The first three arrivals at different noncrossing prices take slots 0, 8
 and 1. The second arrival opens a short block and the third borrows a
 lane. The [representation](../lean/Mazesoba/Storage/Rep.lean) bounds a
@@ -393,12 +393,13 @@ independent of physical addresses.
 
 The [main oracle](../lean/Main.lean) runs the storage implementation
 alongside the logical and bounded models on the [252,088 observations](lean-verification.md#differential-evidence).
-The test protocol carries only logical metadata. The oracle chooses a
-deterministic layout for a case, keeps its storage across commands and
-changes the window and ID policy at random-log checkpoints. It checks the
-linked snapshot walk, pool counts, cached best prices, both ends of each
-index and requested IDs. Each ready span runs all 16 combinations of two
-hash modes, four lane targets and two hint schedules.
+The test protocol carries only logical metadata. The oracle picks a
+deterministic layout for each case and keeps its storage across commands.
+At random-log checkpoints it restores a flat book into shared storage
+with a different window and ID policy. It checks the linked snapshot walk,
+pool counts, cached best prices, both ends of each index and requested IDs.
+Each ready span runs all 16 combinations of two hash modes, four lane
+targets and two hint schedules.
 
 [Policy checks](../lean/PolicyCheck.lean) run 1,600 restarts entirely in
 Lean. Five order storage migrations each cover four field width pairs,

@@ -63,7 +63,7 @@ enum class maker_lookup : std::uint8_t { by_id, by_slot, home_lane, bucket };
 
 enum class order_storage : std::uint8_t { flat, shared_blocks, exclusive_blocks };
 
-inline constexpr auto default_order_storage = order_storage::shared_blocks;
+inline constexpr auto default_order_storage = order_storage::flat;
 
 enum class hash_mode : std::uint8_t { scalar, simd };
 

@@ -38,8 +38,9 @@ using default_book = order_book<2, 3>;
 using pure_book = order_book<2, 3, u64, u64, false>;
 using grouped_book = order_book<2, 3, u64, u64, true, tree_kind::bplus, id_index_kind::grouped>;
 static_assert(default_book::id_policy == id_index_kind::linear);
-static_assert(default_book::storage_policy == order_storage::shared_blocks);
-static_assert(pure_book::storage_policy == order_storage::shared_blocks);
+static_assert(default_book::storage_policy == order_storage::flat);
+static_assert(pure_book::storage_policy == order_storage::flat);
+static_assert(grouped_book::storage_policy == order_storage::flat);
 static_assert(grouped_book::id_policy == id_index_kind::grouped);
 static_assert(std::same_as<grouped_book::command, default_book::command>);
 static_assert(std::same_as<grouped_book::snapshot, default_book::snapshot>);
@@ -321,7 +322,7 @@ void displaced_residual() {
                                  id_index_kind::grouped, tree_options{}, Maker>;
     candidate book({48});
     static_assert(candidate::order_node_bytes == sizeof(Quantity) + 24);
-    CHECK(book.order_slots() == 120);
+    CHECK(book.order_slots() == 48);
     // All IDs probe the last of eight groups first. The taker reserves a
     // lane three groups away, then empties every group it probed through.
     std::array<order_id, 37> keys{};
@@ -424,10 +425,14 @@ void manual_window() {
     CHECK(dest.best_bid()->value == 200 && !dest.best_ask());
 }
 
+template <order_storage Storage>
 void migrating_queue() {
-    using book = sliding_book<window_mode::manual>;
+    using book = order_book<2, 3, u64, u64, true, tree_kind::bplus, id_index_kind::linear,
+                            tree_options{}, maker_lookup::by_id, Storage, window_mode::manual>;
     using order = book::limit_order;
-    book actual({32, {100}, 8, 32});
+    using step = book::window_step;
+    book actual({32, {100}, 8, Storage == order_storage::shared_blocks ? 32U : 0U});
+    CHECK(actual.order_slots() == 32);
     for (u64 i = 0; i < 32; ++i) {
         CHECK(actual.apply(order{{i}, sell, {104}, {2}}).code == accepted);
     }
@@ -436,7 +441,7 @@ void migrating_queue() {
         CHECK(actual.apply(cancel_order{{i}}).code == cancelled);
     }
     const auto before = actual.capture();
-    CHECK(actual.step_toward({130}) == book::window_step{{105}, false, 0, 1});
+    CHECK(actual.step_toward({130}) == step{{105}, false, 0, 1});
     CHECK(actual.capture() == before);
     for (u64 i : {1U, 16U, 30U}) {
         CHECK(actual.apply(cancel_order{{i}}).code == cancelled);
@@ -444,11 +449,11 @@ void migrating_queue() {
     CHECK(actual.apply(order{{0}, sell, {104}, {3}}).code == accepted);
     CHECK(actual.apply(order{{99}, buy, {104}, {1}}).filled.value == 1);
     CHECK(actual.find({2})->amount.value == 1);
-    CHECK(actual.step_toward({90}) == book::window_step{{104}, false, 1, 0});
+    CHECK(actual.step_toward({90}) == step{{104}, false, 1, 0});
     const auto expected = actual.capture();
     std::size_t n = 0;
     const auto result =
-        actual.apply(order{{99}, buy, {104}, {55}}, [&](const book::trade& t) noexcept {
+        actual.apply(order{{99}, buy, {104}, {55}}, [&](const typename book::trade& t) noexcept {
             CHECK(n < expected.orders.size() && t.maker == expected.orders[n].id);
             CHECK(t.amount == expected.orders[n++].amount);
         });
@@ -552,7 +557,8 @@ void tracking_decisions() {
 
 int main() {
     manual_window();
-    migrating_queue();
+    migrating_queue<order_storage::flat>();
+    migrating_queue<order_storage::shared_blocks>();
     tracking_clock();
     failed_restore_clock();
     tracking_decisions<u64>();

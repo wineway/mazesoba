@@ -75,7 +75,7 @@ theorem default_book {n start width : Nat} (pos : 0 < n) (small : n < 2^32)
       ∀ obs, History cfg empty cs obs ↔ expected = obs := by
   have valid : (defaultPolicy start width).OK (defaultCfg n) :=
     ⟨⟨by change 2 ≤ 19; decide, by change 3 ≤ 19; decide, pos, small⟩, price, size, last,
-      by simp [defaultPolicy], Or.inl rfl⟩
+      by simp [defaultPolicy], trivial⟩
   obtain ⟨out, he, rep⟩ := run_refines (init_rep valid) fits
   exact ⟨out, (apply_ready ..).trans he, rep, observe_rep rep,
     (log_correct (empty_wf _) fits).2⟩

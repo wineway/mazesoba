@@ -238,12 +238,19 @@ void budgets() {
     static_assert(detail::default_shared_slots(none) == none);
 
     using defaults = order_book<2, 3>;
-    defaults automatic({35}), compact({35, {}, 0, 35}), padded({35, {}, 0, 96});
+    using shared = order_book<2, 3, u64, u64, true, tree_kind::bplus, id_index_kind::linear,
+                              tree_options{}, maker_lookup::by_id, shared_blocks>;
+    defaults standard({35});
+    shared automatic({35}), compact({35, {}, 0, 35}), padded({35, {}, 0, 96});
+    CHECK(standard.capacity() == 35 && standard.order_slots() == 35);
+    CHECK(standard.memory().orders == 35 * defaults::order_node_bytes);
+    CHECK(standard.metadata() == automatic.metadata());
     CHECK(automatic.capacity() == 35 && automatic.order_slots() == 88);
     CHECK(compact.order_slots() == 35 && padded.order_slots() == 96);
     CHECK(automatic.metadata() == compact.metadata() && automatic.metadata() == padded.metadata());
     const auto a = compact.memory(), b = automatic.memory(), c = padded.memory();
     CHECK(a.orders < b.orders && b.orders < c.orders);
+    CHECK(standard.memory().total() - standard.memory().orders == b.total() - b.orders);
     CHECK(a.total() - a.orders == b.total() - b.orders);
     CHECK(c.total() - c.orders == b.total() - b.orders);
     CHECK(plain({35}).order_slots() == 35);

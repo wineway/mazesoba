@@ -42,7 +42,8 @@ using namespace mazesoba;
 // Reject the first allocation so the boundary test uses no large buffers.
 template <class Q>
 void largest_order_array() {
-    using Book = order_book<2, 3, std::uint64_t, Q>;
+    using Book = test::book<false, std::uint64_t, Q, true, tree_kind::bplus, id_index_kind::linear,
+                            2, 3, order_storage::shared_blocks>;
     guarded_resource resource;
     resource.budget = 0;
     try {
@@ -69,6 +70,10 @@ void run() {
         Pure restored({capacity, {}, 0, slots}, &resource);
         if constexpr (Storage == order_storage::shared_blocks) {
             CHECK(book.order_slots() == 25000 && restored.order_slots() == capacity);
+        } else if constexpr (Storage == order_storage::flat) {
+            CHECK(book.order_slots() == capacity && restored.order_slots() == capacity);
+            CHECK(book.memory().orders == capacity * Book::order_node_bytes);
+            CHECK(restored.memory().orders == book.memory().orders);
         }
         reservation = book.memory().total();
         CHECK(book.memory().dense_index > 0 && restored.memory().dense_index == 0);
@@ -211,7 +216,8 @@ int main() {
     test_trees<u64, u128>();
     test_trees<u128, u64>();
     test_trees<u128, u128>();
-    run<u64, u64, tree_kind::bplus, id_index_kind::linear, false, order_storage::flat>();
+    run<u64, u64, tree_kind::bplus, id_index_kind::linear, false, order_storage::shared_blocks>();
+    run<u128, u128, tree_kind::btree, id_index_kind::grouped, true, order_storage::shared_blocks>();
     run<u128, u128, tree_kind::btree, id_index_kind::grouped, true,
         order_storage::exclusive_blocks>();
     std::pmr::set_default_resource(old);

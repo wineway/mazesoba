@@ -2,8 +2,8 @@
 
 These measurements describe the [d122856 baseline](https://github.com/wineway/mazesoba/tree/d122856d813b89b593b311f335ff0a0353e73e10)
 before the [best-price, prefetch and grouped-ID changes](index-performance.md).
-These historical results used a flat order pool. The current benchmark defaults
-to [shared order blocks](order-blocks.md), linear IDs and zero prefetch distance.
+The historical runs and the current benchmark both use a flat order pool by
+default. The benchmark also defaults to linear IDs and zero prefetch distance.
 
 The [container comparison](containers.md) measures individual indexes against
 Boost, Abseil and Folly. The measurements below cover the native order book
@@ -256,9 +256,12 @@ Run `mazesoba_bench --help` for options.
   while keeping the same indexes. The timed command count, `--ops`, must be a positive
   multiple of 512. Each run warms up with 8192 commands from the chosen workload.
   The generator uses the fixed seed `0x6d617a65` and prepares the command stream in advance.
-- `--order-slots` sets the usable slot count in the shared pool. Omitting it or specifying
-  zero reserves `ceil(2.5 * orders)` slots, capped at `2^32 - 1`. An explicit value must
-  be at least `--orders`. The CSV records the effective count in `order_slots`.
+- The ordinary driver uses a flat pool with one slot per possible live order.
+  Supplying `--order-slots` selects [shared blocks](order-blocks.md).
+  Use `--order-slots=0` for `ceil(2.5 * orders)` slots capped at `2^32 - 1`, or
+  give a budget between `--orders` and `2^32 - 1`. The CSV reports `control` or
+  `shared_blocks` in `profile` and the effective slot count in `order_slots`.
+  Named builds from the SIMD matrix keep their compiled storage policy.
 - `--hit` is the percentage probability that a passive order draws a price uniformly from
   the central 8192 integer prices. Other orders draw from the outer range of `2^20` prices
   on their side. The array width `--width` defaults to 8192 and the range is centered on

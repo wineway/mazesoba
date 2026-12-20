@@ -132,9 +132,11 @@ routes against the current bounds at execution time.
 At width 8,192 the 32-bit level-ID array uses 32,768 bytes and the two
 hierarchical bitmaps use 2,096 bytes. A million-order 64-bit hybrid book
 still reserves 26,954,240 bytes for the four B+ trees together. With linear
-IDs and the default 2,500,000 order slots, `memory().total()` was 140,118,524
-bytes in all three hybrid modes. This excludes the object and allocator
-overhead. The extra state for movement is independent of width.
+IDs the default flat pool reserves 1,000,000 slots and `memory().total()`
+is 91,766,320 bytes. The optional shared pool with 2,500,000 slots brings
+the total to 140,118,524 bytes. These totals are the same in all three
+hybrid modes and exclude the object and allocator overhead. The extra
+state for movement is independent of width.
 
 The [allocation test](../tests/allocation.cpp) compared these byte counts
 with a guarded PMR resource. It locked the resource before posting one
@@ -143,12 +145,12 @@ locked run covered automatic steps, ready commands, restore and rollback.
 Destruction returned all bytes. Movement uses the existing pools without
 locks, user callbacks or timers.
 
-| 64-bit prices and quantities, GCC x86-64 | `sizeof(book)` | Dense allocation at width 8,192 |
-|---|---:|---:|
-| Tree only | 368 B | 0 B |
-| Fixed | 608 B | 34,864 B |
-| Manual | 616 B | 34,864 B |
-| Adaptive | 632 B | 34,864 B |
+| GCC x86-64, 64-bit fields | Flat `sizeof(book)` | Shared `sizeof(book)` | Dense allocation at width 8,192 |
+|---|---:|---:|---:|
+| Tree only | 240 B | 368 B | 0 B |
+| Fixed | 480 B | 608 B | 34,864 B |
+| Manual | 488 B | 616 B | 34,864 B |
+| Adaptive | 504 B | 632 B | 34,864 B |
 
 The [Lean report](lean-storage-verification.md#sliding-windows) covers
 movement, sparse tree edits, bitmap words, level IDs, queue order, cached
@@ -175,6 +177,11 @@ implementation against the model.
   Valgrind found no errors or leaks in the Release window exporter.
 
 ## Measurements
+
+These measurements used shared blocks with the automatic slot budget for
+every window policy. The benchmark now uses [flat storage](order-blocks.md)
+by default. The [commands](#commands) include a build with the original
+storage policy.
 
 On this host adaptive tracking helped most during sustained drift. At
 a capacity of one million orders and width 8,192, it served 609,319 of
@@ -456,7 +463,7 @@ with their original lengths, no warmup and capacity 64.
   width. `manual` is a stationary circular index at head zero. `adaptive`
   uses the same circular index with the default tracker. All use 64-bit
   prices and quantities, scalar B+ nodes, linear IDs, shared blocks and
-  the default slot budget. Every pair uses the same pinned logical CPU.
+  the automatic shared slot budget. Every pair uses the same pinned logical CPU.
 - `main`, `tracking`, `input` and `tuning` label different experiments.
   The tracking controls change the interval to 8, the confirmation count
   to 1 or use a manual owner running the sampled policy with a service
@@ -535,4 +542,16 @@ python3 benchmarks/window_matrix.py --cpu=5 --perf --tuning --width 8192 \
 
 { cat build/window-results.csv; tail -n +2 build/window-tuning.csv; } \
   > build/sliding-window-results.csv
+```
+
+To reproduce the storage settings in the published CSV, build the same
+drivers with the shared profile and pass the corresponding binary to
+`window_matrix.py` with `--exe`. Use a separate output directory for each
+storage policy. The `order_slots` column identifies the reservation.
+
+```sh
+c++ -std=c++26 -O3 -g -DNDEBUG -Iinclude -DMAZESOBA_BENCH_PROFILE=shared_blocks \
+  benchmarks/window.cpp -o build/window-shared
+c++ -std=c++26 -O3 -g -DNDEBUG -Iinclude -DMAZESOBA_BENCH_PROFILE=shared_blocks \
+  -DMAZESOBA_WINDOW_TUNING benchmarks/window.cpp -o build/window-shared-tuning
 ```

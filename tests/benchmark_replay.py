@@ -38,6 +38,8 @@ def exercise(path):
         assert (row["ops"], row["fills"], row["live"]) == ("517", "2", "1")
         assert row["ids"] == ids and row["prefetch"] == str(distance)
         assert row["profile"] == "control"
+        assert row["order_slots"] == "2"
+        assert int(row["order_pool_bytes"]) == 2 * int(row["order_bytes"])
         assert row["hybrid"] == ("on" if dense else "off")
         digests.add(row["digest"])
     assert len(digests) == 1
@@ -69,14 +71,14 @@ def exercise(path):
                    "--hit=0", "--live=4096", "--order-slots=99999", "--prefetch=512",
                    "--start=1", "--workload=sweep"):
         run(trace, option, reject=True)
-    automatic = run(trace, "--orders=11")
-    assert automatic["order_slots"] == "28"
-    assert run(trace, "--orders=11", "--order-slots=0")["order_slots"] == "28"
-    for slots in (11, 40):
-        row = run(trace, "--orders=11", f"--order-slots={slots}")
-        assert row["order_slots"] == str(slots) and row["digest"] == automatic["digest"]
+    flat = run(trace, "--orders=11")
+    assert flat["order_slots"] == "11" and flat["profile"] == "control"
+    for budget, slots in ((0, 28), (11, 11), (40, 40)):
+        row = run(trace, "--orders=11", f"--order-slots={budget}")
+        assert row["profile"] == "shared_blocks"
+        assert row["order_slots"] == str(slots) and row["digest"] == flat["digest"]
         assert int(row["total_bytes"]) - int(row["order_pool_bytes"]) == (
-            int(automatic["total_bytes"]) - int(automatic["order_pool_bytes"]))
+            int(flat["total_bytes"]) - int(flat["order_pool_bytes"]))
     for live in (0, 4095, 8193):
         run("--orders=8192", f"--live={live}", reject=True)
     for maker in ("bid", "ask"):
@@ -87,8 +89,12 @@ def exercise(path):
                       "--live=4101")
             assert row["maker"] == maker and row["fills"] == "4096" and row["live"] == "4101"
             assert row["hot_pct"] == ""
-            assert row["order_slots"] == "20480"
-            assert int(row["order_pool_bytes"]) > 20480 * int(row["order_bytes"])
+            assert row["order_slots"] == "8192"
+            assert int(row["order_pool_bytes"]) == 8192 * int(row["order_bytes"])
+            shared = run(f"--workload={workload}", f"--maker={maker}", "--ops=512",
+                         "--orders=8192", "--live=4101", "--order-slots=0")
+            assert shared["digest"] == row["digest"] and shared["order_slots"] == "20480"
+            assert int(shared["order_pool_bytes"]) > 20480 * int(shared["order_bytes"])
 
 
 if __name__ == "__main__":

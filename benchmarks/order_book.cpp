@@ -68,7 +68,7 @@ digest replay(const options& cfg, const trace<Book>& input, measurements& m) {
     using price = typename Book::price_rep;
     const price start_price = cfg.trace_path.empty() ? (cfg.width ? center - cfg.width / 2 : 0)
                                                      : scaled_integer<price>(cfg.dense_start);
-    Book book({cfg.orders, {start_price}, cfg.width, cfg.order_slots});
+    Book book({cfg.orders, {start_price}, cfg.width, cfg.order_slots.value_or(0)});
     m.memory = book.memory();
     m.order_slots = book.order_slots();
     digest result;
@@ -161,19 +161,34 @@ void run(const options& cfg) {
             std::cout << count;
         }
     }
+    constexpr auto profile = Book::storage_policy == mazesoba::order_storage::shared_blocks
+                                 ? profiles::shared_blocks.name
+                                 : profiles::selected.name;
     std::cout << ',' << throughput.fills << ',' << throughput.live << ',' << throughput.hash << ','
-              << profiles::selected.name << ',' << m.memory.orders << ',' << m.order_slots << '\n';
+              << profile << ',' << m.memory.orders << ',' << m.order_slots << '\n';
+}
+
+template <class Price, class Quantity, mazesoba::tree_kind Tree, mazesoba::id_index_kind Ids,
+          mazesoba::order_storage Storage>
+void select_hybrid(const options& cfg) {
+    if (cfg.hybrid == "on" || (cfg.hybrid == "auto" && cfg.width != 0)) {
+        run<mazesoba::order_book<2, 3, Price, Quantity, true, Tree, Ids, profiles::selected.nodes,
+                                 profiles::selected.maker, Storage>>(cfg);
+    } else {
+        run<mazesoba::order_book<2, 3, Price, Quantity, false, Tree, Ids, profiles::selected.nodes,
+                                 profiles::selected.maker, Storage>>(cfg);
+    }
 }
 
 template <class Price, class Quantity, mazesoba::tree_kind Tree, mazesoba::id_index_kind Ids>
 void select_index(const options& cfg) {
-    if (cfg.hybrid == "on" || (cfg.hybrid == "auto" && cfg.width != 0)) {
-        run<mazesoba::order_book<2, 3, Price, Quantity, true, Tree, Ids, profiles::selected.nodes,
-                                 profiles::selected.maker, profiles::selected.storage>>(cfg);
-    } else {
-        run<mazesoba::order_book<2, 3, Price, Quantity, false, Tree, Ids, profiles::selected.nodes,
-                                 profiles::selected.maker, profiles::selected.storage>>(cfg);
+    if constexpr (profiles::select_pool) {
+        if (cfg.order_slots.has_value()) {
+            return select_hybrid<Price, Quantity, Tree, Ids,
+                                 mazesoba::order_storage::shared_blocks>(cfg);
+        }
     }
+    select_hybrid<Price, Quantity, Tree, Ids, profiles::selected.storage>(cfg);
 }
 
 template <class Price, class Quantity, mazesoba::id_index_kind Ids>
@@ -230,7 +245,8 @@ int main_impl(int argc, char** argv) {
                    "[--hit=0..100] [--bits=64/64|64/128|128/64|128/128] "
                    "[--workload=churn|post|cancel|partial|fill|sweep|fifo|fifo-churn] "
                    "[--maker=ask|bid]\n"
-                   "Shared blocks default to ceil(2.5 * orders) slots, capped at UINT32_MAX.\n"
+                   "The default driver uses flat storage unless --order-slots=N selects shared "
+                   "blocks. Zero requests ceil(2.5 * orders) slots, capped at UINT32_MAX.\n"
                    "Use --trace=FILE [--start=N] in place of generator options.\n";
             return 0;
         } else if (arg == "--perf") {

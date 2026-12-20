@@ -223,41 +223,49 @@ See the [paired measurements](docs/simd-performance.md) before enabling them.
 
 ### Order storage
 
-The default `order_storage::shared_blocks` reserves **2.5 order slots per
-possible live order**. Each price takes eight-order blocks from this pool
-as needed. An arrival first tries the FIFO tail's block, then an empty block.
-When both are unavailable, it can use a free slot in a block occupied by
-another price. The new order always joins the back of its own FIFO.
+The default `order_storage::flat` reserves one slot per possible live order.
+A cancellation or full fill puts its slot on a free list for immediate reuse
+at any price. This keeps posting and cancellation cheap and makes the slot
+count equal to `max_orders`.
 
-For `N = max_orders`, the automatic budget is `min(ceil(5N / 2), 2^32 - 1)`.
-Set `order_slots` to override it. Zero selects the automatic budget. A nonzero
-value must be between `max_orders` and `2^32 - 1` and requires shared storage.
-The live order limit, level pool, ID table and price indexes still use `N`.
+To group orders at a price, select `order_storage::shared_blocks` as the tenth
+template argument. A new order tries the eight-order block at its FIFO tail,
+then an empty block. If needed, it borrows a free slot from a different
+price. FIFO priority and the logical snapshot format are the same for all pools.
 
 ```cpp
-using book = mazesoba::order_book<2, 3>;
-book orders({.max_orders = 1'000'000});
-// orders.capacity() == 1'000'000
-// orders.order_slots() == 2'500'000
+using namespace mazesoba;
+using u64 = std::uint64_t;
+using book = order_book<2, 3>;
+using shared = order_book<2, 3, u64, u64, true, tree_kind::bplus,
+                          id_index_kind::linear, tree_options{},
+                          maker_lookup::by_id, order_storage::shared_blocks>;
 
-book compact({.max_orders = 1'000'000, .order_slots = 1'000'000});
+book orders({.max_orders = 1'000'000});      // 1,000,000 slots
+shared grouped({.max_orders = 1'000'000});   // 2,500,000 slots
+shared compact({.max_orders = 1'000'000, .order_slots = 1'000'000});
 ```
 
-The tenth template argument selects the storage policy. Inspect it through
-`book::storage_policy`. The table uses `S = orders.order_slots()`.
+If you previously set a nonzero `order_slots` on a default book, select
+`shared_blocks` explicitly. Flat and exclusive books reject a nonzero value
+with `std::invalid_argument`. For a shared book, zero selects
+`S = min(ceil(5N / 2), 2^32 - 1)`. An override must lie between
+`N = max_orders` and `2^32 - 1`. Inspect the policy with `book::storage_policy`
+and usable slots with `orders.order_slots()`. The live order limit, level
+pool, ID table and price indexes always use `N`.
 
 | Policy | Reservation | Cross-price reuse |
 |---|---|---|
-| `shared_blocks` (default) | `ceil(S / 8)` blocks | When the tail block and the empty block pool cannot serve an arrival |
-| `flat` | `N` orders | As soon as the order leaves |
+| `flat` (default) | `N` orders | As soon as the order leaves |
+| `shared_blocks` | `ceil(S / 8)` blocks | When the tail block and the empty block pool cannot serve an arrival |
 | `exclusive_blocks` | `N` blocks | Once the entire block is empty |
 
-`memory().orders` includes the backing blocks, free masks, bitmap and any final
-padding. With one million orders, 64-bit prices and quantities, a B+ tree only
-and linear IDs, the default book reserves 133.59 MiB in total. The flat pool
-configuration reserves 87.48 MiB. See the [order block measurements](docs/order-blocks.md)
-for the effect of changing the slot budget and the [fast path comparison](docs/order-block-fast-path-plan.md)
-for cancellation and same-price matching performance.
+With one million orders, 64-bit prices and quantities, a B+ tree only
+and linear IDs, the default book reserves 87.48 MiB in total. Shared blocks
+with the automatic budget reserve 133.59 MiB. For block pools,
+`memory().orders` includes the backing blocks, free masks, any bitmap and
+padding. See the [order pool comparison](docs/order-blocks.md) for posting,
+cancellation and same-price matching measurements.
 
 The [Lean refinement proof](docs/lean-storage-verification.md#shared-order-blocks)
 covers shared and flat order storage. It shows that every valid shared slot

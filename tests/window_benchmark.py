@@ -22,6 +22,7 @@ def run(*args, reject=False, policies=BASE):
     result.check_returncode()
     rows = list(csv.DictReader(result.stdout.splitlines()))
     check(rows, 2, policies)
+    assert all(row["order_slots"] == row["orders"] for row in rows)
     return rows
 
 

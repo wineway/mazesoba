@@ -7,7 +7,8 @@ open Mazesoba
 namespace Oracle
 
 /-- Trace files carry logical metadata only. Pick a deterministic storage
-layout for each case. Random checkpoint targets change window and ID index. -/
+layout for each case. Random checkpoint targets change the window, ID index
+and order storage. -/
 def layout (cfg : Config) (restoring : Bool) : Storage.Policy :=
   let maximum := 2^cfg.priceWidth.bits - 1
   if cfg.pricePrecision = 0 && cfg.capacity = 2 then
@@ -20,7 +21,7 @@ def layout (cfg : Config) (restoring : Bool) : Storage.Policy :=
     let center := if cfg.capacity ∈ [13, 257] then maximum / 2 else 1000
     if restoring then
       {start := center, width := 1, ids := .grouped .bucket, search := .avx512,
-       masked := true, split := true}
+       masked := true, split := true, storage := .shared 0}
     else {start := center - 64, width := 129}
 
 structure Session where

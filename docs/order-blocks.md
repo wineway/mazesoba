@@ -1,20 +1,17 @@
 # Eight-order blocks at a price level
 
-**Shared blocks are the default.** For a maximum of one million live orders,
-the book reserves 2.5 million usable order slots. This budget covered the peak
-block count during a [longer replay](#sizing-for-a-longer-run) with 90% hot
-prices. Other distributions can exhaust the spare blocks. The pool then
-borrows vacant lanes across prices, preserving the full live order limit.
+**Flat is the default order pool.** Each cancellation and each full
+fill makes one slot available to the next arrival at any price. This
+gives the best posting and cancellation throughput in the comparison
+below. A million-order B+ tree with 64-bit fields and linear IDs
+reserves 87.48 MiB for all pools and indexes.
 
-The timings below describe the original shared implementation at `e439d0e`.
-See the [fast path comparison](order-block-fast-path-plan.md) for updated
-cancellation, posting and matching measurements.
-
-With one million orders on this machine, the default book reserved 133.59 MiB.
-Compared with the flat pool it processed 49.0% more same-price takers per
-second after turnover. Random cancellation throughput fell 10.4% and alternating
-cancel and post throughput fell 6.5%. For cancellation-heavy traffic or a tight
-memory limit, compare `order_storage::flat` against the default on your own log.
+Opt in to `order_storage::shared_blocks` for workloads where one taker
+often consumes many makers at the same price. With the automatic budget
+the same book reserves 2.5 million slots and 133.59 MiB in total. This
+budget covered the peak block count during a [longer replay](#sizing-for-a-longer-run)
+with 90% hot prices. If a price distribution exhausts the spare blocks,
+the pool borrows vacant lanes across prices to preserve the live order limit.
 
 The [storage options](../README.md#order-storage) change allocation within the
 order pool. They keep the same order IDs, FIFO links, price levels and indexes.
@@ -23,7 +20,79 @@ Each block starts on a 64-byte boundary. Eight orders occupy 256 bytes with
 byte per block. The shared policy also tracks partially filled blocks in a
 hierarchical bitmap. All three policies reserve their storage at construction.
 
+## Choosing the default
+
+Flat uses the next free order directly. Shared blocks also track occupancy
+and look for a lane near the FIFO tail. With a million orders and a 90%
+hot price probability, 52,008 of 65,536 replacements could use the tail
+block. With 10,000 orders, 40,651 of 65,536 replacements borrowed a lane.
+These counts came from a separate instrumented replay.
+
+Two further variants of the [shared fast path](order-block-fast-path-plan.md)
+delayed vacancy bookkeeping and simplified recycling. At one million
+orders both still retired about 14% more instructions per command on
+alternating cancels and posts. Their throughput trailed Flat by 8.9% and
+10.9% in the hybrid book. Both lost all seven rounds for posting, cancelling
+and alternating the two at 10k, 100k and one million orders. The shared pool
+retains the implementation measured in the fast path report.
+
+### Comparing the two pools
+
+The [per-round results](order-pool-results.csv) cover 17 workloads with
+GCC 15.2 on logical CPU 5 of an i7-11700T. The rows below use 64-bit
+prices and quantities, linear IDs, zero prefetch and a fixed B+ hybrid
+window of 8,192 ticks unless marked tree only. Posts use a 90% hot price
+probability. The same-price test replaces every maker before timing
+takers that fill eight orders each.
+
+Rates are **millions of commands/s**. A cancel and a post count separately.
+The table shows the median for each pool and the median of the seven
+paired changes, calculated as `Flat / Shared - 1` each round. Each run
+warmed up with 8,192 commands and measured 131,072 commands, or 65,536
+same-price takers. An independent latency pass measured each command.
+The order of the pools reversed on even rounds. All digests matched.
+The core and package thermal throttle counters stayed at zero. CPU
+frequency and scheduling still varied.
+
+| Orders | Workload | Shared | Flat | Throughput change | P99.9 ns, Shared → Flat |
+|---:|---|---:|---:|---:|---:|
+| 10k | Post | 23.129 | 30.179 | +30.49% | 162 → 144 |
+| 10k | Cancel | 20.157 | 24.134 | +19.73% | 333 → 344 |
+| 10k | Cancel/post | 19.826 | 25.718 | +30.76% | 294 → 224 |
+| 100k | Post | 22.298 | 25.661 | +15.26% | 380 → 388 |
+| 100k | Cancel | 20.462 | 23.726 | +14.81% | 504 → 418 |
+| 100k | Cancel/post | 21.349 | 24.912 | +17.95% | 431 → 395 |
+| 1M | Post | 11.784 | 12.572 | +7.45% | 822 → 811 |
+| 1M | Cancel | 8.009 | 9.064 | +13.34% | 2,472 → 2,229 |
+| 1M | Cancel/post | 8.731 | 9.688 | +11.17% | 1,094 → 1,082 |
+| 1M | Cancel/post, tree only | 7.660 | 8.047 | +4.94% | 1,046 → 1,092 |
+| 1M | Same price after turnover | 1.257 | 0.837 | -33.51% | 12,391 → 13,055 |
+| 1M | Same price after turnover, tree only | 1.263 | 0.839 | -33.33% | 12,444 → 13,035 |
+
+In the million-order hybrid test, Flat improved throughput on all three
+posting and cancellation workloads and cut the book reservation by 34.5%.
+The trade-off was a 33.5% throughput loss for same-price takers. Latency
+also depends on the workload. For example, P99.9 on alternating cancels
+and posts increased in the tree-only case.
+
+In the ordinary Release executable, omit `--order-slots` for Flat or supply
+`--order-slots=0` for Shared with the automatic budget. The benchmark
+chooses the storage policy before timing. In C++, select the policy with
+the [tenth template argument](../README.md#order-storage).
+
+```sh
+bench=build/release/mazesoba_bench
+set -- --cpu=5 --orders=1000000 --ops=131072 --bits=64/64 --tree=bplus \
+       --width=8192 --hit=90 --workload=churn --perf
+"$bench" "$@"
+"$bench" "$@" --order-slots=0
+```
+
 ## Throughput and latency
+
+The rest of this report covers the original shared implementation at
+`e439d0e`. See the [fast path comparison](order-block-fast-path-plan.md)
+for the subsequent changes at `d39d551`.
 
 The table gives median **ns per command** over seven runs. A same-price taker
 consumes eight unit orders at one price. A sweep consumes one order at each
@@ -31,7 +100,7 @@ of eight prices. The table uses ask makers and a tree-only B+ book. See the
 [full CSV](order-block-results.csv) for bid makers, a hybrid book, less
 concentrated prices, per-run timings and counter totals.
 
-| Workload | Flat | Shared 1M slots | Shared 2M | Shared 2.5M (default) | Shared 8M | Exclusive 8M |
+| Workload | Flat | Shared 1M slots | Shared 2M | Shared 2.5M (auto) | Shared 8M | Exclusive 8M |
 |---|---:|---:|---:|---:|---:|---:|
 | Same price | 1,205.9 | 759.5 | 746.8 | 757.8 | 757.3 | 732.5 |
 | Same price after turnover | 1,197.2 | 1,115.3 | 809.5 | 802.8 | 800.3 | 789.8 |
@@ -40,7 +109,7 @@ concentrated prices, per-run timings and counter totals.
 | Alternating cancel and post | 136.6 | 138.5 | 146.3 | 146.7 | 146.6 | 144.3 |
 | Sweep eight prices | 418.4 | 461.8 | — | 481.3 | — | 448.8 |
 
-After turnover, the default shared pool improved throughput over the 1M-slot
+After turnover, the 2.5M-slot shared pool improved throughput over the 1M-slot
 shared pool by **38.6%** on each side. It won all seven rounds for both asks
 and bids. Exclusive blocks gained 41.2% over the 1M-slot shared pool on asks.
 With both pools at 8M slots, the exclusive policy led by 1.6%. Percentages

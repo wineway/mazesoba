@@ -35,7 +35,7 @@ structure Policy where
   search : Target := .scalar
   masked : Bool := false
   split : Bool := false
-  storage : OrderStorage := .shared 0
+  storage : OrderStorage := .flat
   deriving DecidableEq, Repr
 
 def sentinel : Nat := 2^32 - 1
@@ -65,7 +65,7 @@ def Policy.OK (p : Policy) (cfg : Config) : Prop :=
   (p.hybrid = false → p.start = 0 ∧ p.width = 0) ∧ p.storage.Valid cfg.capacity
 
 theorem default_ok {cfg : Config} (h : CfgOK cfg) : Policy.OK {} cfg :=
-  ⟨h, Nat.pow_pos (by decide), Nat.zero_le _, by simp, by simp, Or.inl rfl⟩
+  ⟨h, Nat.pow_pos (by decide), Nat.zero_le _, by simp, by simp, trivial⟩
 
 theorem Policy.OK.storage {p : Policy} {cfg : Config} (ok : p.OK cfg) :
     cfg.capacity ≤ p.storage.slots cfg.capacity ∧ p.storage.slots cfg.capacity ≤ sentinel :=

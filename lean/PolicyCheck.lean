@@ -91,7 +91,7 @@ def matrix : Test Nat := do
 A lost bitmap or a mask that hides the live head must cause a fault. -/
 def shared : Test Unit := do
   let cfg := defaultCfg 4
-  let p := defaultPolicy 0 0
+  let p : Policy := {storage := .shared 0}
   let seed := [order 0 .sell 10 1, order 1 .sell 11 1]
   let some b := (runExec cfg (.init p cfg) seed).answer | throw "shared setup"
   let .shared pool := b.orders | throw "unexpected flat storage"

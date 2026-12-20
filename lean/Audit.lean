@@ -113,7 +113,9 @@ variable {cfg : Config} {p q : Policy} {b : Impl p cfg.priceWidth} {s : Book}
 
 example (ok : p.OK cfg) : Rep cfg (Impl.init p cfg) empty := init_rep ok
 
-example (start width : Nat) : (defaultPolicy start width).storage = .shared 0 := rfl
+example (start width : Nat) : (defaultPolicy start width).storage = .flat := rfl
+
+example (start width n : Nat) : (defaultPolicy start width).storage.slots n = n := rfl
 
 example (n : Nat) : (OrderStorage.shared 0).slots n = min ((5*n+1)/2) (2^32-1) := rfl
 

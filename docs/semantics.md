@@ -112,8 +112,9 @@ emitting any trade.
 ## Index representations and preallocation bounds
 
 At most `N` orders can be live, so there are at most `N` nonempty price levels. The level
-pool reserves `N` slots under every order storage policy. The optional flat order pool
-also reserves `N` slots.
+pool reserves `N` slots under every order storage policy. The default flat order pool
+also reserves `N` slots. Releasing a slot links it into a free list through the inactive
+order link. The next arrival at any price can reuse it.
 
 ### Order blocks
 
@@ -129,8 +130,8 @@ a recycled block followed by an unopened block. Reclaiming an empty block uses
 the first order's inactive link. FIFO links determine the sequence even when
 a new tail occupies a lower lane than its predecessor.
 
-- **Shared blocks (default).** Reserve `ceil(S / 8)` blocks for `N <= S <= 2^32 - 1`
-  usable slots. The default `S = min(ceil(5N / 2), 2^32 - 1)` uses 64-bit arithmetic
+- **Shared blocks (opt-in).** Reserve `ceil(S / 8)` blocks for `N <= S <= 2^32 - 1`
+  usable slots. The automatic budget `S = min(ceil(5N / 2), 2^32 - 1)` uses 64-bit arithmetic
   before narrowing, so every supported logical capacity still fits. A nonzero
   `order_slots` overrides `S`. Capacity checks and snapshot headers always use `N`.
   The final mask excludes padding. A bitmap identifies nonempty blocks with free lanes

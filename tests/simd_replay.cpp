@@ -22,10 +22,9 @@ struct audit {
         constexpr auto schedule =
             Tree == tree_kind::bplus ? prefetch_schedule::staggered : prefetch_schedule::block;
         // Restore across both the price index and order storage policies.
-        using baseline = order_book<2, 3, P, Q, false, tree_kind::bplus, id_index_kind::linear,
-                                    tree_options{}, maker_lookup::by_id, order_storage::flat>;
-        using candidate =
-            order_book<2, 3, P, Q, true, Tree, id_index_kind::grouped, options, Maker>;
+        using baseline = order_book<2, 3, P, Q, false>;
+        using candidate = order_book<2, 3, P, Q, true, Tree, id_index_kind::grouped, options, Maker,
+                                     order_storage::shared_blocks>;
         using event = std::variant<typename baseline::apply_result, typename baseline::trade>;
         const typename candidate::config params{
             cfg.orders, {bench::center - cfg.width / 2}, cfg.width};

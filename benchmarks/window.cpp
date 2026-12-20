@@ -1,4 +1,5 @@
 #include "counters.hpp"
+#include "simd_profiles.hpp"
 #include "window_reference.hpp"
 
 #include <chrono>
@@ -155,8 +156,8 @@ template <mazesoba::window_mode Mode, bool Hybrid = true,
 measurement measure(const input& data, bool hardware) {
     using book = mazesoba::order_book<2, 3, u64, u64, Hybrid, mazesoba::tree_kind::bplus,
                                       mazesoba::id_index_kind::linear, mazesoba::tree_options{},
-                                      mazesoba::maker_lookup::by_id,
-                                      mazesoba::default_order_storage, Mode, Tracking>;
+                                      mazesoba::maker_lookup::by_id, profiles::selected.storage,
+                                      Mode, Tracking>;
     measurement m;
     counters perf;
     if (hardware) {

@@ -1,8 +1,12 @@
 # Faster order cancellation and posting with shared blocks
 
+This report covers `d39d551`, when shared blocks were the default. The
+[current comparison](order-blocks.md) explains the return to flat storage.
+References to the default budget below describe the automatic shared budget.
+
 The goal was to recover the throughput lost to the flat pool on alternating
 cancellations and posts, and retain at least 98% of shared-block throughput
-on same-price fills. The default stays at eight orders per block and 2.5
+on same-price fills. The shared pool kept eight orders per block and 2.5
 usable slots per possible live order, capped at `UINT32_MAX`. The public
 API, snapshot format and slot placement rules are unchanged.
 

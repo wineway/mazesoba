@@ -6,8 +6,7 @@
 
 namespace bench::profiles {
 
-// Compile one policy per binary to keep the ordinary benchmark small.
-// The selected profile affects only this benchmark translation unit.
+// A named profile fixes the policies for its benchmark translation unit.
 struct profile {
     std::string_view name;
     mazesoba::tree_options nodes{};
@@ -49,8 +48,10 @@ inline constexpr profile combined_ready{"combined_ready", both.nodes, maker_look
 
 #ifdef MAZESOBA_BENCH_PROFILE
 inline constexpr auto selected = MAZESOBA_BENCH_PROFILE;
+inline constexpr bool select_pool = false;
 #else
 inline constexpr auto selected = control;
+inline constexpr bool select_pool = true;
 #endif
 
 } // namespace bench::profiles
