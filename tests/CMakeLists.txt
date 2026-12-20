@@ -18,6 +18,7 @@ mazesoba_test(exhaustive)
 mazesoba_executable(mazesoba_lean_replay EXCLUDE_FROM_ALL lean_replay.cpp)
 mazesoba_executable(mazesoba_lean_storage EXCLUDE_FROM_ALL lean_storage.cpp)
 mazesoba_executable(mazesoba_lean_window EXCLUDE_FROM_ALL lean_window.cpp)
+mazesoba_executable(mazesoba_lean_prefetch EXCLUDE_FROM_ALL lean_prefetch.cpp)
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
@@ -25,7 +26,7 @@ if(Python3_Interpreter_FOUND)
         COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/../lean/verify.py"
             --clean --bin-dir "$<TARGET_FILE_DIR:mazesoba_exhaustive>"
         DEPENDS mazesoba_exhaustive mazesoba_differential mazesoba_lean_replay
-                mazesoba_lean_storage mazesoba_lean_window
+                mazesoba_lean_storage mazesoba_lean_window mazesoba_lean_prefetch
         USES_TERMINAL VERBATIM)
 endif()
 

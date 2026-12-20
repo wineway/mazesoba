@@ -48,6 +48,16 @@ def testCase (cfg : Config) (storage : OrderStorage) (p : Policy) (batch : Batch
     order (atId 19) .buy (center + 100) (40*lot),
     .cancel (atId 19), order (atId 19) .sell center lot,
     order (atId 1) .buy center lot]
+  if p.ids ≠ .linear then
+    -- A full staged span after restart exercises the reloaded FIFO links
+    -- and the same slots again after draining and refilling the book.
+    let cmds := suffix ++ seed ++ suffix
+    let expected := run cfg a.1 cmds
+    for schedule in [Schedule.twoStage, .threeStage] do
+      let some replay := readyTrace cfg next {batch with schedule} cmds | throw "staged policy"
+      let some out := replay.report.answer | throw "staged dispatch fault"
+      unless replay.report.events == expected.2 &&
+          Impl.snapshot cfg out = some (capture cfg expected.1) do throw "staged restart"
   let expected := run cfg a.1 suffix
   let actual := series cfg next batch [[], suffix.take 9, [], suffix.drop 9]
   let some out := actual.answer | throw "policy execution fault"
@@ -212,18 +222,53 @@ def faults : Test Unit := do
   unless (Id.Counters.walk 4 0 true 4 3 full).isNone &&
       (Id.Counters.walk 4 0 false 4 3 {}).isNone do throw "counter bounds"
   let cs := List.replicate 8 (Command.cancel 0)
-  for schedule in [Schedule.block, .staggered] do
+  for schedule in [Schedule.block, .staggered, .twoStage, .threeStage] do
     let bad := oneBlock schedule cs (prepare {} cs) [] 1
     unless (dispatch cfg b bad).answer.isNone do throw "missing next lane was read"
     let short := oneBlock schedule cs ((prepare {} cs).take 7) [] 0
     let report := dispatch cfg b short
     unless report.answer.isNone && resultCount report.events = 7 do throw "missing current lane"
+  for distance in [4, 8, 16] do
+    let cancels := List.replicate (distance + 1) (Command.cancel 0)
+    let bad := consumeStages true cancels ((cancels.map hashOf).take distance) 1
+    unless (dispatch cfg b bad).answer.isNone do throw "missing staged hint lane"
   unless (Pool.clear.acquire 0).isNone && (Pool.clear.release 0).isNone do throw "pool bounds"
+
+/-- Resolve a false-positive tag, both neighbours, each endpoint and a
+one-order queue. A collision may prefetch an order but never its links. -/
+def prefetchCases : Test Unit := do
+  let cfg := defaultCfg 48
+  let p : Policy := {ids := .grouped .bucket}
+  let seed := [order 0 .sell 10 2, order 1 .sell 10 2, order 2 .sell 10 2, order 3 .sell 11 2]
+  let some b := (runExec cfg (.init p cfg) seed).answer | throw "prefetch setup"
+  let links := fun id => resolveHint cfg b (.links id (mixId id))
+  unless links 0 == [.order 1, .level 0] && links 1 == [.order 0, .order 2] &&
+      links 2 == [.order 1, .level 0] && links 3 == [.level 1] do throw "FIFO prefetch targets"
+  let collision := 0x65768ab95889ba95
+  unless resolveHint cfg b (.order (mixId collision)) == [.order 0] &&
+      (links collision).isEmpty do throw "false-positive ID check"
+  let cs := List.replicate 33 (Command.cancel 0)
+  for schedule in [Schedule.twoStage, .threeStage] do
+    let batch : Batch := {schedule}
+    let off := {batch with prefetchSupported := false}
+    unless (readyTrace cfg (.init {} cfg) batch cs).isNone &&
+        (readyTrace cfg (.init {} cfg) off []).isNone do throw "staged linear index"
+    unless plan off cs == direct cs && plan batch (cs.take 31) == plan {} (cs.take 31) do
+      throw "staged fallback"
+    let some run := readyTrace cfg b batch cs | throw "unsupported grouped policy"
+    let links := run.trace.filterMap fun
+      | .hint (.links _ _) targets => some targets
+      | _ => none
+    let expected := if schedule == .threeStage then
+        [.order 1, .level 0] :: List.replicate 28 []
+      else []
+    unless links == expected do throw "retained a stale slot across a cancel"
 
 end PolicyCheck
 
 def main : IO Unit := do
-  match PolicyCheck.large *> PolicyCheck.shared *> PolicyCheck.faults *> PolicyCheck.matrix with
+  match PolicyCheck.large *> PolicyCheck.shared *> PolicyCheck.faults *>
+      PolicyCheck.prefetchCases *> PolicyCheck.matrix with
   | .error err => throw (IO.userError err)
   | .ok count =>
     unless count = 1600 do throw (IO.userError "incomplete policy matrix")

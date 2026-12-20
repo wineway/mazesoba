@@ -290,8 +290,10 @@ maker or price can be selected.
 4. **SIMD tags and [ready hashes](../include/mazesoba/detail/ready.hpp).**
    Prove tag masks exclude the four counter bytes. Prove each hash lane
    equals `mix_id` modulo `2^64`. Instantiate `ready_partition` for both
-   hash modes and both prefetch schedules. Compare scalar and SIMD models
-   under explicit lane semantics.
+   hash modes and all supported prefetch schedules. Compare scalar and SIMD
+   models under explicit lane semantics. Check the exact [staged plan](../lean/Mazesoba/Storage/Staged.lean)
+   and [live addresses](lean-storage-verification.md#prefetch-targets-and-command-boundaries)
+   at each command boundary.
 
 Close each policy with `exec_refines_step` and `restore_refines`. Derive
 cross-policy restart equivalence by composing two simulations through the

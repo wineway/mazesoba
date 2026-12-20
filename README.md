@@ -31,9 +31,10 @@ If a sandbox prevents LeakSanitizer from attaching to threads, run
 Run the Release test executables under Valgrind to check for leaks separately.
 
 The optional [Lean verification job](docs/lean-verification.md#reproduce) checks
-the matching rules and [storage algorithms](docs/lean-storage-verification.md),
-including recovery across index policies. It compares C++ traces with the Lean
-models. With Lean 4.19.0 and Python 3 available, run `python3 lean/verify.py --clean`
+the matching rules, [storage algorithms](docs/lean-storage-verification.md)
+and recovery across index policies. It compares C++ traces with the Lean models,
+including [prefetch targets at each command boundary](docs/lean-storage-verification.md#prefetch-address-replay).
+With Lean 4.19.0 and Python 3 available, run `python3 lean/verify.py --clean`
 from the repository root. The library and regular C++ tests build independently of Lean.
 
 ## Place and cancel orders
@@ -384,13 +385,42 @@ std::size_t i = 0;
 orders.apply_ready(ready, [&](const auto& r) noexcept { results[i++] = r; });
 ```
 
-The call uses two fixed eight-hash buffers on the stack. It never waits for
-more commands. Short inputs use individual `apply` calls. The default
-`apply_ready<hash_mode::simd, prefetch_schedule::staggered>` hints one next-block
-ID per command. Select `hash_mode::scalar` to prepare scalar hashes or
-`prefetch_schedule::block` to issue all next-block hints together. Every probe
-uses the current book, so cancellations and ID reuse within the span are safe.
-The caller chooses span boundaries for scheduling and committed log progress.
+The default `apply_ready<hash_mode::simd, prefetch_schedule::staggered>`
+prefetches one ID eight commands ahead. Use `prefetch_schedule::block` to
+issue the next block's hints together. Both use two eight-hash buffers on the
+stack. Select `hash_mode::scalar` to prepare scalar hashes with any schedule.
+Spans shorter than eight use individual `apply` calls.
+
+Grouped ID indexes also support two opt-in schedules for cancellation-heavy
+backlogs. Choose the schedule at each call, without rebuilding the book.
+
+```cpp
+using namespace mazesoba;
+using grouped_book = order_book_with<2, 3, {.ids = id_index_kind::grouped,
+                                            .maker = maker_lookup::bucket}>;
+
+void drain(grouped_book& orders, std::span<const grouped_book::command> ready,
+           auto&& on_result, auto&& on_trade) {
+    orders.apply_ready<hash_mode::simd, prefetch_schedule::three_stage>(
+        ready, on_result, on_trade);
+}
+```
+
+| Schedule | +16 commands | +8 commands | +4 commands |
+|---|---|---|---|
+| `two_stage` | ID home group | One candidate order for a cancel | — |
+| `three_stage` | ID home group | One candidate order for a cancel | FIFO neighbours and the level at a queue endpoint |
+
+Both schedules use three eight-hash buffers (192 bytes) for spans of at least
+32 commands. Shorter spans and builds without prefetch support use the
+staggered path. The book never waits to fill a span. Only hashes persist
+across commands. The third stage checks the full ID before following links.
+Execution always looks up the order again in the current book.
+
+Hints depend on future commands, regardless of whether the current command
+will trade. Reading a future order can increase the current command's tail
+latency. [Compare schedules](docs/order-id-index-plan.md#2-grouped-prefetch)
+on your backlog sizes and track trade and cancellation latency separately.
 
 ## Verification and performance
 

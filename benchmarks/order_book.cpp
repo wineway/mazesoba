@@ -8,6 +8,7 @@
 #include <chrono>
 #include <iomanip>
 #include <iostream>
+#include <span>
 #include <stdexcept>
 #include <string>
 
@@ -25,7 +26,7 @@ struct measurements {
 };
 
 template <bool Latency, class Book>
-void apply_batch(Book& book, const std::vector<typename Book::command>& batch, unsigned lookahead,
+void apply_batch(Book& book, const std::vector<typename Book::command>& batch, const options& cfg,
                  digest& result, measurements& m) {
     if constexpr (profiles::selected.ready) {
         // Charge preparation to the first command that performs it. The
@@ -34,19 +35,25 @@ void apply_batch(Book& book, const std::vector<typename Book::command>& batch, u
         if constexpr (Latency) {
             start = clock::now();
         }
-        book.template apply_ready<profiles::selected.hash, profiles::selected.hints>(
-            batch,
-            [&](const auto& out) noexcept {
-                result.consume(out);
-                if constexpr (Latency) {
-                    const auto stop = clock::now();
-                    m.latency.push_back(std::chrono::duration_cast<ns>(stop - start).count());
-                    start = clock::now();
-                }
-            },
-            result);
+        const auto on_result = [&](const auto& out) noexcept {
+            result.consume(out);
+            if constexpr (Latency) {
+                const auto stop = clock::now();
+                m.latency.push_back(std::chrono::duration_cast<ns>(stop - start).count());
+                start = clock::now();
+            }
+        };
+        // Keep the timer batch fixed while varying the available backlog.
+        std::span ready(batch);
+        while (!ready.empty()) {
+            const auto n = std::min<std::size_t>(ready.size(), cfg.ready_span);
+            book.template apply_ready<profiles::selected.hash, profiles::selected.hints>(
+                ready.first(n), on_result, result);
+            ready = ready.subspan(n);
+        }
         return;
     }
+    const auto lookahead = cfg.prefetch;
     for (std::size_t i = 0; i < batch.size(); ++i) {
         clock::time_point start;
         if constexpr (Latency) {
@@ -81,13 +88,13 @@ digest replay(const options& cfg, const trace<Book>& input, measurements& m) {
             result.consume(book.apply(cmd, result));
         }
         if (i < input.warmup) {
-            apply_batch<false>(book, b.timed, cfg.prefetch, result, m);
+            apply_batch<false>(book, b.timed, cfg, result, m);
         } else if constexpr (Latency) {
-            apply_batch<true>(book, b.timed, cfg.prefetch, result, m);
+            apply_batch<true>(book, b.timed, cfg, result, m);
         } else {
             m.events.begin();
             const auto start = clock::now();
-            apply_batch<false>(book, b.timed, cfg.prefetch, result, m);
+            apply_batch<false>(book, b.timed, cfg, result, m);
             m.elapsed += std::chrono::duration_cast<ns>(clock::now() - start);
             m.events.end();
         }
@@ -143,7 +150,7 @@ void run(const options& cfg) {
                  "ns_per_op,ops_per_s,p50_ns,p99_ns,"
                  "p999_ns,order_bytes,level_bytes,id_bytes,dense_bytes,tree_bytes,total_bytes,"
                  "cycles,instructions,cache_references,cache_misses,branches,branch_misses,"
-                 "fills,live,digest,profile,order_pool_bytes,order_slots\n"
+                 "fills,live,digest,profile,order_pool_bytes,order_slots,ready_span\n"
               << cfg.cpu << ',' << cfg.bits << ',' << cfg.workload << ',' << cfg.orders << ','
               << input.timed_ops << ','
               << (cfg.trace_path.empty() && !fifo_workload(cfg.workload) ? std::to_string(cfg.hit)
@@ -165,7 +172,11 @@ void run(const options& cfg) {
                                  ? profiles::shared_blocks.name
                                  : profiles::selected.name;
     std::cout << ',' << throughput.fills << ',' << throughput.live << ',' << throughput.hash << ','
-              << profile << ',' << m.memory.orders << ',' << m.order_slots << '\n';
+              << profile << ',' << m.memory.orders << ',' << m.order_slots << ',';
+    if constexpr (profiles::selected.ready) {
+        std::cout << cfg.ready_span;
+    }
+    std::cout << '\n';
 }
 
 template <class Price, class Quantity, mazesoba::tree_kind Tree, mazesoba::id_index_kind Ids,
@@ -247,7 +258,8 @@ int main_impl(int argc, char** argv) {
                    "[--maker=ask|bid]\n"
                    "The default driver uses flat storage unless --order-slots=N selects shared "
                    "blocks. Zero requests ceil(2.5 * orders) slots, capped at UINT32_MAX.\n"
-                   "Use --trace=FILE [--start=N] in place of generator options.\n";
+                   "Use --trace=FILE [--start=N] in place of generator options.\n"
+                   "Ready profiles accept --ready-span=1..512 (default 512).\n";
             return 0;
         } else if (arg == "--perf") {
             cfg.perf = true;
@@ -277,6 +289,11 @@ int main_impl(int argc, char** argv) {
             cfg.prefetch = parse_number(value);
             if (cfg.prefetch >= batch_size) {
                 throw std::invalid_argument("prefetch distance must be smaller than the batch");
+            }
+        } else if (name == "--ready-span") {
+            cfg.ready_span = parse_number(value);
+            if (!profiles::selected.ready || !cfg.ready_span || cfg.ready_span > batch_size) {
+                throw std::invalid_argument("--ready-span requires a ready profile and 1..512");
             }
         } else if (name == "--width") {
             cfg.width = parse_number(value);
@@ -348,8 +365,10 @@ int main_impl(int argc, char** argv) {
         }
     }
 
-    if (profiles::selected.ready && cfg.prefetch != 8) {
-        throw std::invalid_argument("ready profiles require --prefetch=8");
+    constexpr auto distance = mazesoba::detail::is_staged(profiles::selected.hints) ? 16U : 8U;
+    if (profiles::selected.ready && cfg.prefetch != distance) {
+        throw std::invalid_argument("this ready profile requires --prefetch=" +
+                                    std::to_string(distance));
     }
     if (profiles::selected.nodes.split_prices && !cfg.bits.starts_with("128/")) {
         throw std::invalid_argument("split profiles require a 128-bit price");

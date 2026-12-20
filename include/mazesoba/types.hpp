@@ -67,7 +67,7 @@ inline constexpr auto default_order_storage = order_storage::flat;
 
 enum class hash_mode : std::uint8_t { scalar, simd };
 
-enum class prefetch_schedule : std::uint8_t { block, staggered };
+enum class prefetch_schedule : std::uint8_t { block, staggered, two_stage, three_stage };
 
 // Compile-time choices for sparse nodes. Unsupported targets use ordinary
 // comparisons and moves. These settings never enter a logical snapshot.

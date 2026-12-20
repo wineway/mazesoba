@@ -69,7 +69,7 @@ def exercise(path):
     path.write_text("S,1,2,3\n")
     for option in ("--orders=0", "--ops=512", "--width=", "--maker=bid", "--ids=other",
                    "--hit=0", "--live=4096", "--order-slots=99999", "--prefetch=512",
-                   "--start=1", "--workload=sweep"):
+                   "--start=1", "--workload=sweep", "--ready-span=64"):
         run(trace, option, reject=True)
     flat = run(trace, "--orders=11")
     assert flat["order_slots"] == "11" and flat["profile"] == "control"

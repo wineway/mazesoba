@@ -93,6 +93,14 @@ public:
     void prefetch(order_id id) const noexcept { prefetch_hash(mix_id(id)); }
     void prefetch_hash(std::uint64_t hash) const noexcept { prefetch_read(&groups_[hash & mask_]); }
 
+    // Only for hints. A matching tag names a live slot, possibly for a
+    // different ID. Ignore displaced entries and never follow overflow.
+    [[nodiscard]] index home_candidate(std::uint64_t hash) const noexcept {
+        const auto& home = groups_[hash & mask_];
+        const auto hits = home.matches(fingerprint(static_cast<std::uint32_t>(hash)));
+        return hits ? home.slots[std::countr_zero(hits)] : none;
+    }
+
     [[nodiscard]] id_location lookup(order_id id, const auto& orders) const noexcept {
         return lookup_hashed(id, orders, mix_id(id));
     }

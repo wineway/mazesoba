@@ -81,6 +81,13 @@ def cases(args):
               for side in ("ask", "bid")}
     logs = {f"trace-{i}": [f"--trace={path}", f"--orders={args.trace_orders}"]
             for i, path in enumerate(args.trace, 1)}
+    if args.suite == "staged":
+        profiles = ("bucket_staggered", "bucket_two_stage", "bucket_three_stage")
+        for label, flags in ({"mixed": mixed, "large": large} | logs).items():
+            for span in (16, 32, 64, 512):
+                yield "staged", f"{label}-{span}", [
+                    "--ids=grouped", f"--ready-span={span}", *flags], profiles
+        return
     if args.suite == "blocks":
         policies = ("flat", "shared_blocks", "exclusive_blocks")
         profiles = (*policies, "shared_1x")
@@ -185,12 +192,18 @@ def run(args, matrix, stream):
             for profile in rng.sample(profiles, len(profiles)):
                 binary = executable(profile)
                 command = [args.out / binary, f"--cpu={args.cpu}", *flags]
+                if phase == "staged":
+                    distance = 8 if profile == "bucket_staggered" else 16
+                    command.append(f"--prefetch={distance}")
                 if profile in SLOT_BUDGETS:
                     command.append(f"--order-slots={SLOT_BUDGETS[profile]}")
                 if args.perf:
                     command.append("--perf")
                 output = subprocess.check_output(command, text=True)
                 row, = csv.DictReader(output.splitlines())
+                if phase == "staged" and (row["prefetch"] != str(distance) or
+                                          f"--ready-span={row['ready_span']}" not in flags):
+                    raise RuntimeError(f"unexpected ready schedule for {command}")
                 if (args.suite != "defaults" and row["profile"] != binary) or (
                         row["cpu"] != str(args.cpu)):
                     raise RuntimeError(f"unexpected build or CPU for {command}")
@@ -229,7 +242,8 @@ def write_summary(build, samples, repeat, stream):
     writer = None
     for key, rows in sorted(samples.items()):
         phase, case = key[:2]
-        baseline = samples[(*key[:-1], "flat" if phase == "blocks" else "control")]
+        control_name = {"blocks": "flat", "staged": "bucket_staggered"}.get(phase, "control")
+        baseline = samples[(*key[:-1], control_name)]
         if len(rows) != repeat or len(baseline) != repeat:
             raise RuntimeError("missing or duplicate measurements")
         record = dict(**build, phase=phase, case=case, **summarize(rows, tail=True))
@@ -248,7 +262,7 @@ def write_summary(build, samples, repeat, stream):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True, type=Path, help="scratch directory for this build")
-    parser.add_argument("--suite", choices=("full", "avx2", "cross", "defaults", "blocks"),
+    parser.add_argument("--suite", choices=("full", "avx2", "cross", "defaults", "blocks", "staged"),
                         default="full")
     parser.add_argument("--baseline", type=Path,
                         help="directory with historical benchmarks and include for --suite=defaults")

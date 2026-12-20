@@ -56,8 +56,11 @@ def evaluate (s : Session) (tokens : List String) : Except String (Session × St
     let mut result := s
     for mode in [Storage.HashMode.scalar, .simd] do
       for target in [Storage.Target.scalar, .neon, .avx2, .avx512] do
-        for schedule in [Storage.Schedule.block, .staggered] do
-          let report := Storage.applyReady cfg s.model ⟨mode, target, schedule⟩ cmds
+        for schedule in [Storage.Schedule.block, .staggered, .twoStage, .threeStage] do
+          let batch : Storage.Batch := {mode, target, schedule}
+          if !batch.allowed s.policy.ids then continue
+          let some execution := Storage.readyTrace cfg s.model batch cmds | throw "invalid batch"
+          let report := execution.report
           let some out := report.answer | throw "storage ready-span fault"
           unless report.events = events do throw "storage ready-span event mismatch"
           result ← checked s next out (cmds.map Storage.commandId)

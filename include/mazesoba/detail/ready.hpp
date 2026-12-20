@@ -10,6 +10,10 @@ namespace mazesoba::detail {
 
 using hash_block = std::array<std::uint64_t, 8>;
 
+constexpr bool is_staged(prefetch_schedule schedule) noexcept {
+    return schedule == prefetch_schedule::two_stage || schedule == prefetch_schedule::three_stage;
+}
+
 // GCC and Clang vector types let the scalar hash specify all shifts and
 // wraparound additions once. Select a native lane count at compile time.
 #if defined(__GNUC__) && defined(__AVX512F__)

@@ -11,14 +11,23 @@ inductive HashMode where
   deriving Repr, DecidableEq
 
 inductive Schedule where
-  | block | staggered
+  | block | staggered | twoStage | threeStage
   deriving Repr, DecidableEq
 
 structure Batch where
   mode : HashMode := .simd
   target : Target := .scalar
   schedule : Schedule := .staggered
+  prefetchSupported : Bool := true
   deriving Repr, DecidableEq
+
+def Schedule.staged : Schedule → Bool
+  | .twoStage | .threeStage => true
+  | .block | .staggered => false
+
+/-- C++ checks the index at instantiation, even on builds with no prefetch builtin. -/
+def Batch.allowed (batch : Batch) (ids : IdPolicy) : Bool :=
+  !batch.schedule.staged || ids != .linear
 
 def Target.hashLanes : Target → Nat
   | .scalar => 1

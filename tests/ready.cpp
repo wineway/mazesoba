@@ -9,6 +9,14 @@ using namespace mazesoba;
 using u64 = std::uint64_t;
 using enum side;
 
+template <class Book, prefetch_schedule Schedule>
+concept supports = requires(Book& book, std::span<const typename Book::command> input) {
+    book.template apply_ready<hash_mode::simd, Schedule>(input, [](const auto&) noexcept {});
+};
+
+static_assert(!supports<order_book<2, 3>, prefetch_schedule::two_stage>);
+static_assert(!supports<order_book<2, 3>, prefetch_schedule::three_stage>);
+
 template <class Book>
 auto commands() {
     using order = typename Book::limit_order;
@@ -41,31 +49,65 @@ auto commands() {
 }
 
 template <hash_mode Mode, prefetch_schedule Schedule, class Book>
-void compare(std::span<const typename Book::command> log) {
+void compare_batch(Book& book, reference::model<Book>& model,
+                   std::span<const typename Book::command> part) {
     using result = typename Book::apply_result;
     using trade = typename Book::trade;
     using event = std::variant<result, trade>;
     std::vector<event> expected;
+    for (const auto& cmd : part) {
+        const auto [out, trades] = std::visit([&](auto item) { return model.apply(item); }, cmd);
+        expected.insert(expected.end(), trades.begin(), trades.end());
+        expected.emplace_back(out);
+    }
+    std::size_t i = 0;
+    const auto consume = [&](const auto& item) noexcept {
+        CHECK(i < expected.size() && expected[i++] == event{item});
+    };
+    book.template apply_ready<Mode, Schedule>(part, consume, consume);
+    CHECK(i == expected.size());
+    CHECK(book.capture().orders == model.orders());
+}
+
+template <hash_mode Mode, prefetch_schedule Schedule, class Book>
+void compare(std::span<const typename Book::command> log) {
     Book book({9});
     reference::model<Book> model(book.capacity());
     // Include all short tails, exact blocks, empty spans and buffer reuse.
     for (std::size_t size = 16; !log.empty(); size = (size + 1) % 42) {
         const auto part = log.first(std::min(size, log.size()));
-        expected.clear();
-        for (const auto& cmd : part) {
-            const auto [out, trades] =
-                std::visit([&](auto item) { return model.apply(item); }, cmd);
-            expected.insert(expected.end(), trades.begin(), trades.end());
-            expected.emplace_back(out);
-        }
-        std::size_t i = 0;
-        const auto consume = [&](const auto& item) noexcept {
-            CHECK(i < expected.size() && expected[i++] == event{item});
-        };
-        book.template apply_ready<Mode, Schedule>(part, consume, consume);
-        CHECK(i == expected.size());
-        CHECK(book.capture().orders == model.orders());
+        compare_batch<Mode, Schedule>(book, model, part);
         log = log.subspan(part.size());
+    }
+}
+
+template <order_storage Storage, maker_lookup Maker>
+void staged_reuse() {
+    using book =
+        order_book_with<2, 3, {.ids = id_index_kind::grouped, .maker = Maker, .storage = Storage}>;
+    using order = book::limit_order;
+    constexpr order_id collision{0x65768ab95889ba95ULL}; // Same low hash bits as ID 0.
+    constexpr order_id last{std::numeric_limits<u64>::max()};
+    for (std::size_t n : {31U, 32U, 33U, 39U, 40U, 41U, 63U, 64U, 65U, 511U, 512U, 513U}) {
+        book source({32});
+        reference::model<book> model(source.capacity());
+        for (auto id : {order_id{0}, collision, order_id{2}, order_id{3}, last}) {
+            const order maker{id, sell, {10}, {2}};
+            CHECK(source.apply(maker) == model.apply(maker).first);
+        }
+        book restored({32});
+        CHECK(restored.restore(source.capture()) == snapshot_error::none);
+        // Change the owner of a slot between hints and again before execution.
+        // Vary the alignment of the suffix across all three hash buffers.
+        std::vector<typename book::command> input(n - 13, cancel_order{{99}});
+        input.insert(input.end(),
+                     {cancel_order{collision}, order{collision, sell, {11}, {2}}, cancel_order{{2}},
+                      order{{2}, sell, {10}, {1}}, order{{4}, buy, {10}, {3}},
+                      order{{0}, sell, {12}, {2}}, cancel_order{last}, cancel_order{{3}},
+                      cancel_order{{0}}, cancel_order{collision}, order{{0}, buy, {10}, {2}},
+                      cancel_order{{2}}, cancel_order{{0}}});
+        compare_batch<hash_mode::simd, prefetch_schedule::three_stage>(restored, model, input);
+        CHECK(restored.empty());
     }
 }
 
@@ -88,6 +130,12 @@ void check() {
     compare<hash_mode::scalar, prefetch_schedule::staggered, Book>(input);
     compare<hash_mode::simd, prefetch_schedule::block, Book>(input);
     compare<hash_mode::simd, prefetch_schedule::staggered, Book>(input);
+    if constexpr (Book::id_policy == id_index_kind::grouped) {
+        compare<hash_mode::scalar, prefetch_schedule::two_stage, Book>(input);
+        compare<hash_mode::simd, prefetch_schedule::two_stage, Book>(input);
+        compare<hash_mode::scalar, prefetch_schedule::three_stage, Book>(input);
+        compare<hash_mode::simd, prefetch_schedule::three_stage, Book>(input);
+    }
 }
 
 template <hash_mode Mode, prefetch_schedule Schedule, class Book>
@@ -147,6 +195,9 @@ int main() {
     check<order_book<2, 3, uint128_t, u64, false>>();
     check<order_book<2, 3, uint128_t, uint128_t, true, tree_kind::bplus, id_index_kind::grouped,
                      options, maker_lookup::home_lane>>();
+    staged_reuse<order_storage::flat, maker_lookup::bucket>();
+    staged_reuse<order_storage::shared_blocks, maker_lookup::by_slot>();
+    staged_reuse<order_storage::exclusive_blocks, maker_lookup::by_id>();
     using adaptive =
         order_book<2, 3, uint128_t, u64, true, tree_kind::bplus, id_index_kind::grouped, options,
                    maker_lookup::bucket, default_order_storage, window_mode::adaptive,
@@ -155,4 +206,6 @@ int main() {
     sliding<hash_mode::scalar, prefetch_schedule::staggered, adaptive>();
     sliding<hash_mode::simd, prefetch_schedule::block, adaptive>();
     sliding<hash_mode::simd, prefetch_schedule::staggered, adaptive>();
+    sliding<hash_mode::scalar, prefetch_schedule::two_stage, adaptive>();
+    sliding<hash_mode::simd, prefetch_schedule::three_stage, adaptive>();
 }

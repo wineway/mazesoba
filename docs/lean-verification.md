@@ -39,7 +39,7 @@ ctest --preset release
 
 The [verification job](../lean/verify.py) checks the version, rebuilds the
 Lean library and test executables, audits assumptions, checks policy restarts,
-configures the Release preset and builds five C++ exporters. Allow about
+configures the Release preset and builds six C++ exporters. Allow about
 1 GiB under `build/` for temporary traces, in addition to the build products.
 The job checks that checkpoints match preceding observations before splitting
 the largest trace into independent cases at book resets. It runs up to eight
@@ -55,8 +55,8 @@ cmake --build --preset native --target verify_lean
 ```
 
 The [audit](../lean/Audit.lean) checks that the root imports every library
-module, requires 415 named theorems and type-checks 45 central statements.
-It prints the assumptions of 64 representative theorems and checks
+module, requires 438 named theorems and type-checks 52 central statements.
+It prints the assumptions of 70 representative theorems and checks
 transitive dependencies throughout the library. The only permitted axioms
 are `propext`, `Classical.choice` and `Quot.sound`. A missing theorem, an
 extra axiom, a placeholder proof or a proof relying on native evaluation
@@ -106,7 +106,8 @@ bounded and storage executions with the C++ observation. It checks exact order
 and values, including the full book, best prices and queried IDs. A ready span
 checks all callbacks and the book at the span boundary. Snapshot errors are
 compared directly against the engine because the reference has no restore API.
-The [structure](lean-storage-verification.md#differential-evidence) and
+The [prefetch address](lean-storage-verification.md#prefetch-address-replay),
+[structure](lean-storage-verification.md#structure-replay) and
 [window](lean-storage-verification.md#sliding-windows) checks run separately
 from the observations counted below.
 
@@ -114,8 +115,8 @@ from the observations counted below.
 |---|---|---:|
 | [Exhaustive](../tests/exhaustive.cpp) | 397 canonical states times 39 commands times four width pairs, with a restore and a command per edge | 123,864 |
 | [Differential](../tests/differential.cpp) | Seeds `0xc001` through `0xc004`, capacities 1, 13, 128 and 257, 128,000 commands and 16 checkpoints | 128,016 |
-| [Recovery and boundaries](../tests/lean_replay.cpp) | 38 restores, 106 ready spans and 64 commands at numeric and validation boundaries | 208 |
-| **Total** | Each restore, individual command or complete span counts once | **252,088** |
+| [Recovery and boundaries](../tests/lean_replay.cpp) | 38 restores, 250 ready spans and 64 commands at numeric and validation boundaries | 352 |
+| **Total** | Each restore, individual command or complete span counts once | **252,232** |
 
 Each of the 15,483 logical edges runs under 18 [C++ policy combinations](../tests/policies.hpp)
 per width pair. The job checks the exact command set for every state, all
@@ -128,8 +129,8 @@ three ID queries, and the following distributions per width pair.
 The [five-command example](../lean/Mazesoba/Example.lean) exercises all 21
 checkpoint and suffix split pairs across a hybrid B+ tree with linear IDs
 and a tree-only B-tree with grouped IDs. Other cases exercise all restore
-errors, late failures, overlapping defects, both hash modes and both hint
-schedules at lengths 0, 1, 7, 8, 9, 15, 16 and 17. Numeric cases include
+errors, late failures, overlapping defects, both hash modes and all four hint
+schedules at lengths 0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64 and 65. Numeric cases include
 zero, one, both sides of `2^64` in wide fields and each maximum. Negative
 controls reverse two equal-price fills without changing the totals or final
 book and check that unrepresentable input fields fail before conversion.
@@ -170,7 +171,7 @@ leaves `include/` unchanged. The verification environment was Linux x86-64
 with Lean 4.19.0 (`6caaee842e94`), Lake 5.0.0, Python 3.14.4, CMake 4.2.3
 and Ninja 1.13.2. GCC 15.2.0 Release, GCC with `-march=native` and Clang
 21.1.8 Release each passed all ten C++ tests and matched the 252,088
-observations above. The GCC AddressSanitizer and UndefinedBehaviorSanitizer
+observations in the original suite. The GCC AddressSanitizer and UndefinedBehaviorSanitizer
 build passed all eight core tests with leak detection disabled. In a
 separate run, Valgrind Memcheck 3.26.0 reported zero errors and no bytes
 in use at exit for all three Release drivers.
@@ -188,7 +189,7 @@ The application owns scaling, total command order, deduplication, atomic
 checkpoint storage with its log position and publication of trades.
 Snapshots preserve the supplied FIFO order. A valid permutation within an
 equal-price queue cannot be detected from that snapshot alone. The models
-assume a single owner and synchronous callbacks. Prefetch hints are silent
-and each command reads the current state. The [storage model](lean-storage-verification.md)
-proves these scheduling properties for prepared hash blocks. Memory safety,
-allocation behavior and latency remain separate implementation checks.
+assume a single owner and synchronous callbacks. Hints preserve the matching
+state and each command reads the current book. The [storage model](lean-storage-verification.md#prefetch-targets-and-command-boundaries)
+also checks the ordered targets of each hint at its command boundary.
+C++ memory safety, allocation behavior and latency remain separate implementation checks.

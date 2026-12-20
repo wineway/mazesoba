@@ -17,6 +17,7 @@ ORACLE = LEAN / ".lake/build/bin/oracle"
 DRIVERS = ("exhaustive", "differential", "lean_replay")
 STORAGE = LEAN / ".lake/build/bin/storageCheck"
 WINDOW = LEAN / ".lake/build/bin/windowCheck"
+PREFETCH = LEAN / ".lake/build/bin/prefetchCheck"
 WIDTHS = set(product(("64", "128"), repeat=2))
 
 
@@ -112,8 +113,8 @@ def coverage(path, driver):
         if (random != expected or restarts != dict.fromkeys(expected, 1)
                 or counts["V"] != 2 * len(expected)):
             raise ValueError(f"incomplete random logs {counts}")
-    elif (errors != set(range(8)) or not {0, 1, 7, 8, 9, 15, 16, 17} <= batches
-          or counts["A"] != 21 * 2 + 4 * 8 * 2 or counts["S"] != 21 + 17
+    elif (errors != set(range(8)) or not {0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 65} <= batches
+          or counts["A"] != 21 * 2 + 8 * 13 * 2 or counts["S"] != 21 + 17
           or counts["L"] + counts["C"] != 64):
         raise ValueError(f"incomplete restore or ready-span cases {counts}")
     return sum(counts.values()) - counts["V"]
@@ -205,6 +206,61 @@ def export(driver, path):
         check = oracle(saved)
         report.append(f"{name} {row}\n{check.stderr or check.stdout}")
     raise RuntimeError("\n".join(report))
+
+
+def compare_prefetch(binaries, directory):
+    """Check per-command prefetch destinations alongside callbacks and the final book."""
+    path = directory / "prefetch.txt"
+    run(binaries / "mazesoba_lean_prefetch", "--lean-trace", path)
+    rows = path.read_text(encoding="ascii").splitlines()
+    cases, flags, totals = {}, set(), Counter()
+    for i, line in enumerate(rows):
+        header, targets, commands, _ = line.split("|")
+        _, mode, schedule, shared, enabled, lanes = header.split()
+        n = commands.count(" L ") + commands.count(" C ")
+        key = int(mode), int(schedule), int(shared), n
+        if key in cases or targets.count(" .") != n:
+            raise ValueError(f"invalid prefetch case {key}")
+        cases[key] = i
+        flags.add((enabled, lanes))
+        totals.update(token[0] for token in targets.split())
+    sizes = [0, 1, 7, 8, 9, 15, 16, 17, *range(31, 42), 63, 64, 65, 511, 512, 513]
+    if len(flags) != 1 or set(cases) != set(product(range(2), range(4), range(2), sizes)):
+        raise ValueError("incomplete prefetch matrix")
+    enabled, lanes = flags.pop()
+    check = subprocess.run([PREFETCH, path], text=True, capture_output=True)
+    if check.returncode or check.stdout.strip() != f"{path}: {len(rows)} prefetch spans matched":
+        saved = ROOT / "build/lean-prefetch.txt"
+        saved.write_bytes(path.read_bytes())
+        raise RuntimeError(f"replay with {PREFETCH} {saved}\n{check.stderr}")
+
+    # Change only the addresses. The matching observations stay byte-identical.
+    header, targets, commands, observed = rows[cases[1, 3, 0, 32]].split("|")
+    controls = [("extra group", " G0" + targets)]
+    if enabled == "1":
+        # Index 8 rechecks a tag after a trade and slot reuse. The full ID differs.
+        per_command = targets.split(" .")
+        if " O" in per_command[8] or " L" in per_command[8]:
+            raise ValueError("collision control did not skip link prefetch")
+        per_command[8] += " L1"
+        controls.extend([
+            ("ID mismatch", " .".join(per_command)),
+            ("missing level", targets.replace(" L0", "", 1)),
+            ("wrong slot", targets.replace(" O0", " O1", 1)),
+            ("neighbor order", targets.replace(" O1 O3", " O3 O1", 1)),
+            ("command boundary", targets.replace(" O0 .", " . O0", 1)),
+        ])
+    bad = directory / "corrupt-prefetch.txt"
+    for label, corrupt in controls:
+        if corrupt == targets:
+            raise ValueError(f"missing prefetch control {label}")
+        bad.write_text("|".join([header, corrupt, commands, observed]) + "\n", encoding="ascii")
+        test = subprocess.run([PREFETCH, bad], text=True, capture_output=True)
+        if not test.returncode or ":1 prefetch mismatch at command" not in test.stderr:
+            raise RuntimeError(f"prefetch control failed for {label}\n{test.stderr}")
+    print(f"prefetch matched {len(rows)} spans, {totals['.']:,} commands, "
+          f"{totals['G']:,} groups, {totals['O']:,} orders and {totals['L']:,} levels "
+          f"with hash width {lanes} and rejected {len(controls)} negative controls", flush=True)
 
 
 def compare_storage(binaries, directory):
@@ -392,6 +448,7 @@ def compare(binaries):
     (ROOT / "build").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="lean-check-") as temporary:
         directory = Path(temporary)
+        compare_prefetch(binaries, directory)
         compare_storage(binaries, directory)
         compare_windows(binaries, directory)
         for driver in DRIVERS:
@@ -417,7 +474,7 @@ def main():
         run("cmake", "--preset", "release")
         run("cmake", "--build", "--preset", "release", "--target",
             *(f"mazesoba_{name}" for name in DRIVERS), "mazesoba_lean_storage",
-            "mazesoba_lean_window")
+            "mazesoba_lean_window", "mazesoba_lean_prefetch")
     compare(args.bin_dir or ROOT / "build/release/tests")
 
 

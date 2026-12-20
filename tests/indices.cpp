@@ -148,8 +148,15 @@ void id_test() {
     add(1, collision);
     CHECK(lookup({0}).hash == lookup(collision).hash);
     CHECK(lookup({0}).slot == 0 && lookup(collision).slot == 1);
+    if constexpr (requires { table.home_candidate(0); }) {
+        // A hint may see the first matching tag instead of the requested ID.
+        CHECK(table.home_candidate(detail::mix_id(collision)) == 0);
+    }
     table.erase(lookup({0}).bucket, orders);
     CHECK(lookup({0}).slot == detail::none && lookup(collision).slot == 1);
+    if constexpr (requires { table.home_candidate(0); }) {
+        CHECK(table.home_candidate(detail::mix_id(collision)) == 1);
+    }
     table.clear();
     for (std::uint32_t i = 0; i < n; ++i) {
         add(i, {std::uint64_t{i} << 48});
@@ -215,6 +222,20 @@ void grouped_collisions() {
         CHECK(lookup(keys[slot]).slot == detail::none);
     };
     for (std::uint32_t i = 0; i < n; ++i) {
+        add(i);
+    }
+    // With all home lanes cleared, hints must stop even though the
+    // displaced orders remain reachable by ordinary lookup.
+    for (std::uint32_t i = 0; i < 12; ++i) {
+        erase(i);
+    }
+    for (std::uint32_t i = 12; i < n; ++i) {
+        CHECK(lookup(keys[i]).slot == i);
+        const auto hash = detail::mix_id(keys[i]);
+        CHECK(native.home_candidate(hash) == detail::none);
+        CHECK(scalar.home_candidate(hash) == detail::none);
+    }
+    for (std::uint32_t i = 0; i < 12; ++i) {
         add(i);
     }
     std::mt19937 rng(4312);

@@ -1,17 +1,15 @@
 # Order ID plan for grouped prefetch and optional paging
 
-**Deliver two-stage prefetch for `grouped` first.** It can ship on its own.
-Start with spans of at least 32 commands already waiting. Process shorter
-spans immediately using the current schedule.
-Offer `paged` later for instruments whose live IDs cluster in a small set of
-pages and whose replay justifies the extra memory. Keep the existing defaults
-of `linear`, `maker_lookup::by_id` and staggered `apply_ready`. All new API
-names below are proposals. The measurements come from isolated prototypes.
+The grouped index supports [two-stage and three-stage prefetch](#2-grouped-prefetch)
+as opt-in schedules. Start with spans of at least 32 commands already waiting.
+The defaults remain `linear`, `maker_lookup::by_id` and staggered `apply_ready`.
+Paging remains a proposal for instruments whose IDs cluster in a small set of
+pages. The historical measurements below come from isolated prototypes.
 
 | Change | Deliverable | Decision before proceeding |
 |---|---|---|
 | 1. Replay controls | Reproducible ID distributions, span lengths and latency measurements | Can we compare the same commands, hints and maker policy? |
-| 2. Grouped prefetch | An opt-in `apply_ready` schedule with two read hints | Enable on queues that show a gain. This release needs no page pool. |
+| 2. Grouped prefetch | Two opt-in `apply_ready` schedules | Enable on queues that show a gain. This release needs no page pool. |
 | 3. Paged index | A preallocated directory and page pool with full-capacity grouped fallback | Prove the lookup and space invariants and check the collision cases. |
 | 4. Integration | An optional book type, recovery tests and a per-instrument comparison | Select paging only on qualifying workloads. Keep grouped available for rollback. |
 
@@ -35,8 +33,8 @@ Both ready paths prepare SIMD hashes. Changing the grouped schedule raised
 throughput by 74.7% on sequential IDs and 71.9% on scrambled IDs, winning
 7/7 pairs in each. P99.9 went from 1,143 to 920 ns and 1,030 to 897 ns.
 The manual loop that hints before each `apply` gave 56.94 vs 50.54 ns on
-sequential IDs. Its 12.7% paging gain belongs to that loop. The proposed
-ready API has only a 2.3% paging gain in the same workload.
+sequential IDs. Its 12.7% paging gain belongs to that loop. The two-stage
+prototype has only a 2.3% paging gain in the same workload.
 
 For sweeps across eight prices, keep `maker_lookup::bucket` on both sides.
 With sequential IDs and hints off, grouped took 390.55 ns and paged took
@@ -80,12 +78,11 @@ observed mix of span lengths for the final decision.
   Keep the original price stream, FIFO and seed.
   Also replay high-bit source IDs, long-lived orders amid turnover, and
   ordered instrument traces with their original IDs and ready boundaries.
-- In [the driver](../benchmarks/order_book.cpp) and
-  [profiles](../benchmarks/simd_profiles.hpp), separate the caller's ready
-  span from the timer batch. Record ID policy, maker policy, hash mode,
-  schedule, both distances, capacity, physical slots, span length and seed.
-  The driver currently expects distance 8 for ready profiles. Update that
-  check and the CSV reader together. Retain existing command lines.
+- The [driver](../benchmarks/order_book.cpp) records `ready_span` separately
+  from its 512-command timer batch. Its [profiles](../benchmarks/simd_profiles.hpp)
+  specify the hash mode, maker policy and schedule. The `prefetch` column
+  records the configured group distance. Also record the seed and ID mapping
+  when comparing multiple distributions.
 - Start with individual `apply`, one index hint at 8 and 16, existing
   scalar/SIMD ready, manual 16/8 and two-stage scalar/SIMD ready. Compare
   linear and grouped. Change one variable per comparison. Run grouped
@@ -104,56 +101,55 @@ replay digests within each ID mapping. Across mappings, normalize IDs before
 comparing events. The same mapping must produce the same events and final
 FIFO across all policies.
 
-## 2. Add two-stage grouped prefetch
+## 2. Grouped prefetch
 
-Append `two_stage` to `prefetch_schedule` in
-[`types.hpp`](../include/mazesoba/types.hpp). Keep the existing
-[ready API](../README.md#applying-ready-commands) and its template defaults.
-The intended opt-in call is
+Select `prefetch_schedule::two_stage` or `prefetch_schedule::three_stage`
+on a grouped book. See the [ready API](../README.md#applying-ready-commands)
+for a complete call. All maker and order storage policies are supported.
+To switch back at a span boundary, omit the schedule template arguments.
 
-```cpp
-using namespace mazesoba;
-using book = order_book<2, 3, std::uint64_t, std::uint64_t, true,
-                        tree_kind::bplus, id_index_kind::grouped>;
-// b is a book. The owner already has the immutable span ready.
-b.apply_ready<hash_mode::simd, prefetch_schedule::two_stage>(
-    ready, on_result, on_trade);
+For at least 32 ready commands, [the implementation](../include/mazesoba/order_book.hpp)
+uses three rotating blocks of eight hashes, 192 bytes on the stack. The first
+two blocks are prepared on entry and the second block gets group hints. Each
+iteration prepares one further block if present. A partial block initializes
+only its live lanes. Shorter spans use staggered prefetch, including individual
+calls below eight. No hint crosses the input boundary.
+
+| Position | Action |
+|---|---|
+| i + 16 | Prefetch the home group of a limit or cancel. |
+| i + 8 | For a cancel, read one group and prefetch at most one candidate order. |
+| i + 4, three-stage only | For a cancel, resolve the candidate again and compare the full ID. Hint live FIFO neighbours and the price level if either link is absent. |
+| i | Use the current hash for the ordinary live lookup. Publish all trades and one result, including on rejection. |
+
+The [candidate helper](../include/mazesoba/detail/grouped_id_index.hpp)
+takes the first matching tag in the home group. A tag collision may hint a
+different live slot. Displaced keys can be missed. Neither case changes
+execution. No speculative slot, address, link or lookup result survives a
+command. The current command's price and side never gate future hints.
+In particular an aggressive order can incur the cost of reading a later
+cancellation's metadata, especially at the start of a span.
+
+### Reproduce the schedule comparison
+
+```sh
+python3 benchmarks/simd_matrix.py --suite=staged --out build/staged \
+    --cpu=2 --repeat=7 > build-staged.csv
 ```
 
-In [`order_book.hpp`](../include/mazesoba/order_book.hpp), dispatch at
-compile time. Reuse the eight-lane [hash preparation](../include/mazesoba/detail/ready.hpp).
-Use three rotating blocks for current, near and far hashes, 192 bytes of
-hash storage instead of 128. Prepare each available block once, including
-partial tails. Preserve the existing two buffers for the other schedules.
+Choose an available CPU. This suite compares `bucket_staggered` (8),
+`bucket_two_stage` (16/8) and `bucket_three_stage` (16/8/4) using grouped
+IDs, bucket maker hints, SIMD hashes and flat storage. The baseline is
+`bucket_staggered`. It replays 100k and 1M order churn at spans 16, 32,
+64 and 512. Supply `--trace=FILE --trace-orders=N` to include a command log.
+Raw per-round results are in `build/staged/raw.csv`. The comparison checks
+the event and final FIFO digest and memory reservations. Reported latency
+percentiles pool all command types.
 
-| At command i | Action if the position is inside the supplied span |
-|---|---|
-| i + 16 | Prefetch the home group for either command type using its prepared hash. |
-| i + 8 | For a cancel, inspect one home group and prefetch at most one candidate order node. |
-| i | Use the current hash and live book for ordinary execution. Publish all trades, then one result, including for a rejection. |
-
-For the second hint, add a const, non-throwing internal helper to
-[`grouped_id_index.hpp`](../include/mazesoba/detail/grouped_id_index.hpp).
-Reuse the existing nonzero fingerprint and 12-lane tag mask. Select the
-first match only when the mask is nonempty. Skip displaced keys and avoid
-probing more groups. A false positive is safe if the chosen slot is live.
-The linear control checks a single occupied home bucket and its hash
-fragment. Only form an address for a valid slot. Compile away the extra
-reads when the target cannot issue prefetch hints.
-
-Only immutable hashes may survive from one command to the next. Drop the
-candidate immediately. Recheck full ID equality during normal lookup.
-For the proposed schedule, delegate spans below 32 to the existing
-staggered path, which uses individual `apply` below eight. Bound each hint
-by the supplied span, including the final partial block. Never wait for
-another command. The manual helper
-in the earlier patch is a useful control. Keep it internal in this release
-so callers can opt in with one schedule setting.
-
-This narrows the first cancellation experiment in the
-[batch plan](batch-optimization-plan.md#p1-prefetch-cancellation-data).
-Defer price-level and FIFO-neighbor prefetch, SIMD page gathers and wider
-tag scans. The current SSE2/NEON tag filter and scalar fallback stay intact.
+To select another span, run a compiled profile with `--ready-span=1..512`.
+The final call in each timer batch may be shorter. Provide `--prefetch=8`
+for staggered or block profiles and `--prefetch=16` for the staged profiles.
+These distances count commands. A short span still uses the fallback.
 
 ## 3. Implement and test the paged index in isolation
 

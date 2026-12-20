@@ -227,14 +227,50 @@ compare the relevant ID or maker slot.
 
 [Hash preparation](../lean/Mazesoba/Storage/Hash.lean) uses 64-bit modular
 shifts, XOR and addition. Each prepared lane equals scalar `mix_id`.
-[Scheduling](../lean/Mazesoba/Storage/Schedule.lean) keeps current and next
-blocks of eight, including partial tails. An unprepared read would produce
-a fault. Prepared work contains only hints and ordered commands with their
-correct hashes. Each command probes the current book. Both block and
-staggered prefetch preserve behavior under scalar and SIMD hashing.
-[`Storage.ready_partition`](../lean/Mazesoba/Storage/Ready.lean) gives
-equality of the entire execution report, including the final storage state,
-with direct execution on the flattened spans.
+
+### Prefetch targets and command boundaries
+
+[Scheduling](../lean/Mazesoba/Storage/Schedule.lean) models the two
+eight-lane buffers for block and staggered schedules. Spans below eight
+execute directly. Staged schedules require a grouped ID table. They use
+staggered prefetch below 32 commands. Without a supported builtin, the
+two-buffer path emits no hints. A missing required lane produces a fault.
+
+For longer spans with prefetch support, the staged planner rotates three
+eight-lane blocks. [`Staged.plan_exact`](../lean/Mazesoba/Storage/Staged.lean)
+compares it to a specification that reads commands individually. It proves
+the exact warmup of the second block, hint order, hashes, full cancel IDs
+and command boundaries, including partial tails. The current command can
+trade without changing which hints are issued.
+
+| Future command | [Resolution](../lean/Mazesoba/Storage/Prefetch.lean) in the current book |
+|---|---|
+| +16, either command | Prefetch the home group. |
+| +8, cancel | Prefetch the slot of the first matching fingerprint in that group, if present. A collision can select a different live order. |
+| +4, cancel in three-stage mode | Look up the candidate again. On a full ID match, prefetch the predecessor and successor in order, omitting absent links. Append the level only at the head or tail. A singleton produces just the level. |
+
+`homeCandidate_first` equates the bit scan to an increasing scan of the
+twelve payload bytes. `homeCandidate_safe` proves that the slot is live
+even on a fingerprint collision. `matched_links`, `mismatch_skips_links`,
+`neighbor_iff` and `level_iff` specify the full ID check and the exact
+targets. Lean represents an order's level field by the row for its side
+and price. It reads the stored FIFO links in that row.
+
+[`readyTrace`](../lean/Mazesoba/Storage/Ready.lean) checks the C++ schedule
+and index combination and returns both the execution report and a separate
+trace. Each hint records an ordered list of addresses, possibly empty.
+`readyTrace_correct` proves that erasing the addresses recovers the complete
+plan, every target is live and in bounds at issue time, and the commands
+produce the specified events and a represented final book. `ready_partition`
+gives equality of the entire report with direct execution, including the
+storage state. The [tracked dispatcher](../lean/Mazesoba/Storage/WindowReady.lean)
+uses the same resolver after each sampling and window update.
+`tracked_prefetch_safe` checks targets against that updated state.
+
+These statements use logical addresses in the flat and shared pools.
+The [address replay](#prefetch-address-replay) checks the C++ implementation
+separately. Object lifetimes, exclusive blocks, compiler lowering and cache
+effects remain outside the proof.
 
 ## Sliding windows
 
@@ -392,14 +428,14 @@ independent of physical addresses.
 ## Differential evidence
 
 The [main oracle](../lean/Main.lean) runs the storage implementation
-alongside the logical and bounded models on the [252,088 observations](lean-verification.md#differential-evidence).
+alongside the logical and bounded models on the [252,232 observations](lean-verification.md#differential-evidence).
 The test protocol carries only logical metadata. The oracle picks a
 deterministic layout for each case and keeps its storage across commands.
 At random-log checkpoints it restores a flat book into shared storage
 with a different window and ID policy. It checks the linked snapshot walk,
 pool counts, cached best prices, both ends of each index and requested IDs.
-Each ready span runs all 16 combinations of two hash modes, four lane
-targets and two hint schedules.
+Each ready span runs both hash modes and four lane targets, with all four
+schedules for grouped books and both legal schedules for linear books.
 
 [Policy checks](../lean/PolicyCheck.lean) run 1,600 restarts entirely in
 Lean. Five order storage migrations each cover four field width pairs,
@@ -407,12 +443,44 @@ two trees, two window policies, five ID choices and four search targets.
 They include flat to shared, shared to flat, automatic to automatic,
 automatic to compact and compact to an explicit padded budget. Sixteen colliding
 makers fill the source. The suffix tests a duplicate beyond a hole,
-wraparound, slot reuse, a sweep with a residual and empty spans. Separate
-checks cover maximum capacity, the 33rd home bit, bucket hint fallback
-and a dense window ending at `2^128 - 1`. Fault controls include a missing
+wraparound, slot reuse, a sweep with a residual and empty spans. Each of
+the 1,280 grouped restores also runs both staged schedules on a 40-command
+span that drains, refills and drains the book again. Separate checks cover
+compiler fallback, illegal schedules, collisions, endpoints, maximum capacity,
+the 33rd home bit, bucket hint fallback and a dense window ending at
+`2^128 - 1`. Fault controls include a missing
 maker after emission, cyclic FIFO and leaf links, lost leaf endpoints,
 stale hints, invalid slot releases, counter overflow, missing hash lanes,
 a lost partial-block bit and a free mask hiding a live order.
+
+### Prefetch address replay
+
+The [C++ exporter](../tests/lean_prefetch.cpp) observes the pointer passed
+to the prefetch builtin through a test-only hook. It uses PMR allocation
+bases and element sizes to convert pointers into group, order and level
+indices. The [Lean checker](../lean/PrefetchCheck.lean) resolves these
+targets independently from commands and the current storage model.
+The trace retains order, duplicate addresses and command boundaries.
+It also checks the callbacks and canonical final book.
+
+The 400 spans cover 25 lengths from 0 to 513, both hash modes, all four
+schedules, and flat and shared pools with grouped IDs and bucket maker
+hints. The 35,152 commands include a trade between the two cancel probes,
+distinct IDs with the same low 32 hash bits, displaced IDs and FIFO reuse.
+With prefetch enabled, six negative controls insert an extra group or
+a spurious level after an ID mismatch, omit a level, change an order slot,
+reverse two neighbours or move an address across a command boundary.
+The callbacks and final book remain unchanged in every control.
+
+Run the following after the [full build](lean-verification.md#reproduce).
+The verification job saves a failing trace in `build/lean-prefetch.txt`.
+
+```sh
+build/release/tests/mazesoba_lean_prefetch --lean-trace build/prefetch.txt
+lean/.lake/build/bin/prefetchCheck build/prefetch.txt
+```
+
+### Structure replay
 
 The [structure exporter](../tests/lean_storage.cpp) and
 [structure oracle](../lean/StorageCheck.lean) compare **225,247 observations
@@ -451,6 +519,22 @@ lean/.lake/build/bin/storageCheck build/structures.txt
 ```
 
 ## Revisions and checks
+
+### Staged prefetch
+
+Lean 4.19.0 checked 438 required theorems, audited 3,666 theorem declarations
+and ran 1,600 policy restarts. The exporters matched 225,283 storage records,
+43,916 window records and 252,232 public observations.
+
+The [address replay](#prefetch-address-replay)
+matched 32,208 group, 3,312 order and 744 level targets in each of the GCC
+14.2 Release, AVX2, native AVX-512 and ASan with UBSan builds. Each build
+rejected all six negative controls. All 13 Release CTest cases passed.
+
+In a separate C++ build, removing the level prefetch left every callback
+and final book unchanged across the 400 spans. The checker detected the
+first missing level at command index 10 of span 319. The expected targets
+were group 1, orders 3 and 2, then level 0.
 
 ### Sliding window verification
 

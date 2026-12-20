@@ -190,10 +190,18 @@ public:
         requires(std::is_nothrow_invocable_v<ResultSink&, const apply_result&> &&
                  std::is_nothrow_invocable_v<Sink&, const trade&> &&
                  (Mode == hash_mode::scalar || Mode == hash_mode::simd) &&
-                 (Schedule == prefetch_schedule::block || Schedule == prefetch_schedule::staggered))
+                 (Schedule == prefetch_schedule::block ||
+                  Schedule == prefetch_schedule::staggered ||
+                  (IdIndex == id_index_kind::grouped && detail::is_staged(Schedule))))
     void apply_ready(std::span<const command> ready, ResultSink&& on_result,
                      Sink&& sink = {}) noexcept {
         constexpr auto width = detail::hash_block{}.size();
+        if constexpr (detail::prefetch_supported && detail::is_staged(Schedule)) {
+            // Short spans use the staggered path below. Never wait to fill a span.
+            if (ready.size() >= 4 * width) {
+                return apply_staged<Mode, Schedule>(ready, on_result, sink);
+            }
+        }
         if (ready.size() < width) {
             for (const auto& cmd : ready) {
                 const auto result = apply(cmd, sink);
@@ -218,15 +226,12 @@ public:
                 }
             }
             for (std::size_t i = 0; i < count; ++i) {
-                if constexpr (Schedule == prefetch_schedule::staggered) {
+                if constexpr (Schedule != prefetch_schedule::block) {
                     if (i < ahead) {
                         ids_.prefetch_hash(next[i]);
                     }
                 }
-                const auto hash = blocks[current][i];
-                const auto* order = std::get_if<limit_order>(&ready[i]);
-                const auto result = order ? apply_limit(*order, hash, sink)
-                                          : apply_cancel(std::get<cancel_order>(ready[i]), hash);
+                const auto result = apply_hashed(ready[i], blocks[current][i], sink);
                 std::invoke(on_result, result);
             }
             ready = ready.subspan(count);
@@ -444,6 +449,85 @@ private:
             return a > b;
         } else {
             return a < b;
+        }
+    }
+
+    template <class Sink>
+    apply_result apply_hashed(const command& cmd, std::uint64_t hash, Sink& sink) noexcept {
+        if (const auto* order = std::get_if<limit_order>(&cmd)) {
+            return apply_limit(*order, hash, sink);
+        }
+        return apply_cancel(std::get<cancel_order>(cmd), hash);
+    }
+
+    void prefetch_links(cancel_order cancel, std::uint64_t hash) const noexcept
+        requires(IdIndex == id_index_kind::grouped)
+    {
+        // Earlier commands can remove or reuse any slot. Resolve the candidate
+        // again and check the full ID before following live FIFO links.
+        const auto slot = ids_.home_candidate(hash);
+        if (slot == none || orders_[slot].id != cancel.id) {
+            return;
+        }
+        const auto& order = orders_[slot];
+        if (order.prev != none) {
+            detail::prefetch_read(&orders_[order.prev]);
+        }
+        if (order.next != none) {
+            detail::prefetch_read(&orders_[order.next]);
+        }
+        // unlink_order only writes the level at the head or tail.
+        if (order.prev == none || order.next == none) {
+            detail::prefetch_read(&levels_[order.level]);
+        }
+    }
+
+    template <hash_mode Mode, prefetch_schedule Schedule, class ResultSink, class Sink>
+    void apply_staged(std::span<const command> ready, ResultSink& on_result, Sink& sink) noexcept {
+        constexpr auto width = detail::hash_block{}.size();
+        constexpr auto far = 2 * width;
+        assert(ready.size() >= 4 * width);
+        alignas(64) detail::hash_block blocks[3];
+        detail::prepare_hashes<Mode>(ready.first(width), blocks[0]);
+        detail::prepare_hashes<Mode>(ready.subspan(width, width), blocks[1]);
+        // The second block has no earlier iteration to issue its group hints.
+        for (auto hash : blocks[1]) {
+            ids_.prefetch_hash(hash);
+        }
+        unsigned current = 0;
+        while (!ready.empty()) {
+            const auto n = ready.size();
+            const auto count = std::min(width, n);
+            const auto next = (current + 1) % 3;
+            auto& ahead = blocks[(current + 2) % 3];
+            if (n > far) {
+                detail::prepare_hashes<Mode>(ready.subspan(far, std::min(width, n - far)), ahead);
+            }
+            for (std::size_t i = 0; i < count; ++i) {
+                if (i + far < n) {
+                    ids_.prefetch_hash(ahead[i]);
+                }
+                if (i + width < n && std::holds_alternative<cancel_order>(ready[i + width])) {
+                    const auto slot = ids_.home_candidate(blocks[next][i]);
+                    if (slot != none) {
+                        detail::prefetch_read(&orders_[slot]);
+                    }
+                }
+                if constexpr (Schedule == prefetch_schedule::three_stage) {
+                    const auto j = i + width / 2;
+                    if (j < n) {
+                        if (const auto* cancel = std::get_if<cancel_order>(&ready[j])) {
+                            const auto hash =
+                                j < width ? blocks[current][j] : blocks[next][j - width];
+                            prefetch_links(*cancel, hash);
+                        }
+                    }
+                }
+                const auto result = apply_hashed(ready[i], blocks[current][i], sink);
+                std::invoke(on_result, result);
+            }
+            ready = ready.subspan(count);
+            current = next;
         }
     }
 

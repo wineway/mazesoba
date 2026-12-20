@@ -107,7 +107,12 @@ void boundaries(test::lean_trace& trace) {
     for (unsigned i = 0; i < 7; ++i) {
         log.emplace_back(cancel_order{{i}});
     }
-    for (unsigned n : {0U, 1U, 7U, 8U, 9U, 15U, 16U, 17U}) {
+    // Repeat across the staged cutover and multiple rotations of all three buffers.
+    const auto cycle = log;
+    for (unsigned i = 1; i < 4; ++i) {
+        log.insert(log.end(), cycle.begin(), cycle.end());
+    }
+    for (unsigned n : {0U, 1U, 7U, 8U, 9U, 15U, 16U, 17U, 31U, 32U, 33U, 64U, 65U}) {
         fast book({8});
         trace.start(book);
         reference::model<fast> model(8);
@@ -223,6 +228,10 @@ int main(int argc, char** argv) {
     boundaries<hash_mode::scalar, prefetch_schedule::staggered>(trace);
     boundaries<hash_mode::simd, prefetch_schedule::block>(trace);
     boundaries<hash_mode::simd, prefetch_schedule::staggered>(trace);
+    boundaries<hash_mode::scalar, prefetch_schedule::two_stage>(trace);
+    boundaries<hash_mode::simd, prefetch_schedule::two_stage>(trace);
+    boundaries<hash_mode::scalar, prefetch_schedule::three_stage>(trace);
+    boundaries<hash_mode::simd, prefetch_schedule::three_stage>(trace);
     extremes<u64, u64>(trace);
     extremes<u64, uint128_t>(trace);
     extremes<uint128_t, u64>(trace);

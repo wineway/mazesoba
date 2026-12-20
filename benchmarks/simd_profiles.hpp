@@ -40,6 +40,15 @@ inline constexpr profile scalar_staggered{"scalar_staggered",  {},
 inline constexpr profile simd_block{"simd_block", {}, maker_lookup::by_id, true, hash_mode::simd};
 inline constexpr profile simd_staggered{
     "simd_staggered", {}, maker_lookup::by_id, true, hash_mode::simd, prefetch_schedule::staggered};
+inline constexpr profile bucket_staggered{"bucket_staggered",   {},
+                                          maker_lookup::bucket, true,
+                                          hash_mode::simd,      prefetch_schedule::staggered};
+inline constexpr profile bucket_two_stage{"bucket_two_stage",   {},
+                                          maker_lookup::bucket, true,
+                                          hash_mode::simd,      prefetch_schedule::two_stage};
+inline constexpr profile bucket_three_stage{"bucket_three_stage", {},
+                                            maker_lookup::bucket, true,
+                                            hash_mode::simd,      prefetch_schedule::three_stage};
 inline constexpr profile split_scalar{"split_scalar", {.split_prices = true}};
 inline constexpr profile split{"split", {.simd_search = true, .split_prices = true}};
 inline constexpr profile combined{"combined", both.nodes, maker_lookup::bucket};

@@ -46,6 +46,14 @@ establishes equivalence with individual calls, including when an earlier
 command fills, cancels or reuses the same ID. Partitioning a log at any
 command boundary preserves every subsequent result.
 
+The grouped staged schedules may inspect a future cancellation's home
+group, candidate order and FIFO links in the current state. These reads
+are advisory. A matching tag can refer to another live ID, so the link
+stage compares the full ID and skips absent links. Hints never grant a
+reservation or carry a slot or a successful lookup across a command.
+Normal execution repeats the complete lookup. Hint selection does not
+depend on whether the current command will match.
+
 ## Cancellation
 
 If the ID is absent, return `unknown_id`. Otherwise remove the unique matching order,

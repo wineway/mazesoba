@@ -44,11 +44,19 @@ inline constexpr std::uint64_t mix_id(order_id id) noexcept {
     return mix_bits(id.value);
 }
 
-inline void prefetch_read([[maybe_unused]] const void* address) noexcept {
 #if defined(__GNUC__) || defined(__clang__)
-    __builtin_prefetch(address, 0, 3);
+inline constexpr bool prefetch_supported = true;
+inline void prefetch_read(const void* address) noexcept {
+#ifdef MAZESOBA_TEST_PREFETCH
+    MAZESOBA_TEST_PREFETCH(address);
 #endif
+    __builtin_prefetch(address, 0, 3);
 }
+#else
+inline constexpr bool prefetch_supported = false;
+inline void prefetch_read(const void*) noexcept {
+}
+#endif
 
 // Linear probing with backward-shift deletion. Each bucket stores the low
 // hash bits to skip unrelated order nodes on misses and during deletion.

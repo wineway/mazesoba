@@ -65,6 +65,12 @@ the audit. Theorem checking itself uses the Lean kernel. -/
 #print axioms Mazesoba.Storage.exec_refines_step
 #print axioms Mazesoba.Storage.no_late_rejection
 #print axioms Mazesoba.Storage.restore_refines
+#print axioms Mazesoba.Storage.Staged.plan_exact
+#print axioms Mazesoba.Storage.homeCandidate_first
+#print axioms Mazesoba.Storage.resolveHint_safe
+#print axioms Mazesoba.Storage.prefetch_trace_safe
+#print axioms Mazesoba.Storage.Sliding.tracked_prefetch_safe
+#print axioms Mazesoba.Storage.readyTrace_correct
 #print axioms Mazesoba.Storage.apply_ready
 #print axioms Mazesoba.Storage.ready_partition
 #print axioms Mazesoba.Storage.cross_policy_restart
@@ -325,6 +331,31 @@ example (r : Rep cfg b s) (snap : Snapshot) :
       Rep cfg out (Mazesoba.restore cfg s snap).2 := restore_refines r snap
 
 example (batch : Batch) : prepare batch xs = xs.map hashOf := prepare_ok batch xs
+
+example (batch : Batch) (on : batch.prefetchSupported) (staged : batch.schedule.staged)
+    (large : 32 ≤ xs.length) :
+    plan batch xs = ((xs.drop 8).take 8).map (fun c => Work.hint (.group (hashOf c))) ++
+      Staged.timeline (batch.schedule == .threeStage) xs :=
+  Staged.plan_exact batch xs on staged large
+
+example (batch : Batch) (off : batch.prefetchSupported = false) :
+    plan batch xs = direct xs := unsupported_plan batch xs off
+
+example (level y : Nat) (prev next : Option Nat) :
+    Address.level y ∈ linkTargets level prev next ↔
+      y = level ∧ (prev = none ∨ next = none) := level_iff ..
+
+example (r : Rep cfg b s) (op : Hint) :
+    ∀ a ∈ resolveHint cfg b op, Address.Safe cfg b a := resolveHint_safe r op
+
+example (r : Rep cfg b s) (batch : Batch) (fits : ∀ c ∈ xs, Fits cfg c) :
+    Execution.Safe (resolveHint cfg) (executeWork cfg) (Address.Safe cfg) b
+      (Execution.dispatch (resolveHint cfg) (executeWork cfg) b (plan batch xs)).trace :=
+  prefetch_trace_safe r batch fits
+
+example (batch : Batch) (ok : batch.allowed p.ids) :
+    (readyTrace cfg b batch xs).map Execution.report = some (runExec cfg b xs) :=
+  readyTrace_report cfg b batch xs ok
 
 example (batch : Batch) (spans : List (List Command)) :
     series cfg b batch spans = runExec cfg b spans.flatten := Storage.ready_partition cfg b batch spans
@@ -604,6 +635,17 @@ run_cmd do
     ``Mazesoba.Storage.migrate, ``Mazesoba.Storage.mix_pack, ``Mazesoba.Storage.hash_lane,
     ``Mazesoba.Storage.prepare_ok, ``Mazesoba.Storage.tail_invalid, ``Mazesoba.Storage.Buffers.swap,
     ``Mazesoba.Storage.block_ok, ``Mazesoba.Storage.blocks_ok, ``Mazesoba.Storage.plan_ok,
+    ``Mazesoba.Storage.stageHint_ok, ``Mazesoba.Storage.consumeStages_ok, ``Mazesoba.Storage.stagedBlocks_ok,
+    ``Mazesoba.Storage.unsupported_plan, ``Mazesoba.Storage.Staged.plan_exact,
+    ``Mazesoba.Storage.candidate_safe, ``Mazesoba.Storage.links_safe,
+    ``Mazesoba.Storage.homeCandidate_first, ``Mazesoba.Storage.homeCandidate_safe,
+    ``Mazesoba.Storage.level_iff, ``Mazesoba.Storage.neighbor_iff, ``Mazesoba.Storage.order_target,
+    ``Mazesoba.Storage.matched_links, ``Mazesoba.Storage.mismatch_skips_links,
+    ``Mazesoba.Storage.resolveHint_safe, ``Mazesoba.Storage.Execution.erase,
+    ``Mazesoba.Storage.Execution.complete, ``Mazesoba.Storage.Execution.dispatch_safe,
+    ``Mazesoba.Storage.prefetch_trace_safe, ``Mazesoba.Storage.readyTrace_correct,
+    ``Mazesoba.Storage.Sliding.tracked_prefetch_safe, ``Mazesoba.Storage.readyTrace_allowed,
+    ``Mazesoba.Storage.readyTrace_report,
     ``Mazesoba.Storage.prefetch_safe, ``Mazesoba.Storage.dispatch_direct,
     ``Mazesoba.Storage.apply_ready, ``Mazesoba.Storage.exec_append,
     ``Mazesoba.Storage.ready_partition, ``Mazesoba.Storage.run_refines,

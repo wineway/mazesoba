@@ -49,6 +49,7 @@ struct options {
     unsigned hit = 90;
     unsigned width = 8192;
     unsigned prefetch = 0;
+    unsigned ready_span = batch_size;
     int cpu = -1;
     bool perf = false;
 };

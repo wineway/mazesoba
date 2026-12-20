@@ -161,27 +161,38 @@ def trackedReply (cfg : Config) (opts : Settings) (z : Tracked p cfg.priceWidth)
   | some (book, result) =>
     ⟨trades ++ [.result result], completed cfg opts z book result⟩
 
-def dispatchTracked (cfg : Config) (opts : Settings) (z : Tracked p cfg.priceWidth) :
-    List Work → Report (Tracked p cfg.priceWidth)
-  | [] => ⟨[], some z⟩
-  | .fault :: _ => ⟨[], none⟩
-  | .hint hash :: rest =>
-    if prefetch p.ids cfg.capacity hash < p.ids.groups cfg.capacity then
-      dispatchTracked cfg opts z rest
-    else ⟨[], none⟩
-  | .apply c hash :: rest =>
-    (trackedReply cfg opts z (execHash cfg z.book c hash)).follow
-      (fun next => dispatchTracked cfg opts next rest)
+def trackedHint (cfg : Config) (z : Tracked p cfg.priceWidth) :=
+  resolveHint cfg z.book
+
+def trackedWork (cfg : Config) (opts : Settings) (z : Tracked p cfg.priceWidth)
+    (c : Command) (h : Nat) :=
+  trackedReply cfg opts z (execHash cfg z.book c h)
+
+def dispatchTracked (cfg : Config) (opts : Settings) (z : Tracked p cfg.priceWidth)
+    (tasks : List Work) :=
+  (Execution.dispatch (trackedHint cfg) (trackedWork cfg opts) z tasks).report
 
 theorem tracked_direct (cfg : Config) (opts : Settings) (z : Tracked p cfg.priceWidth)
     (well : Prepared tasks xs) :
-    dispatchTracked cfg opts z tasks = dispatchTracked cfg opts z (direct xs) := by
-  induction well generalizing z with
-  | nil => rfl
-  | hint hash _ ih => rw [dispatchTracked, if_pos (prefetch_safe ..).2, ih]
-  | apply c _ ih =>
-    rw [dispatchTracked, direct, List.map_cons, dispatchTracked]
-    exact congrArg _ (funext ih)
+    dispatchTracked cfg opts z tasks = dispatchTracked cfg opts z (direct xs) :=
+  Execution.erase _ _ z well
+
+theorem tracked_prefetch_safe (r : Rep cfg z.book s) (valid : z.OK cfg opts)
+    (well : Prepared tasks xs) (fits : ∀ c ∈ xs, Fits cfg c) :
+    Execution.Safe (trackedHint cfg) (trackedWork cfg opts)
+      (fun state => Address.Safe cfg state.book) z
+      (Execution.dispatch (trackedHint cfg) (trackedWork cfg opts) z tasks).trace := by
+  apply Execution.dispatch_safe _ _ _
+    (fun state => state.OK cfg opts ∧ ∃ book, Rep cfg state.book book)
+    ⟨valid, s, r⟩ _ _ well fits
+  · rintro state ⟨_, _, rep⟩ op
+    exact resolveHint_safe rep op
+  · rintro state ⟨ok, logical, rep⟩ c fit
+    obtain ⟨book, result, post⟩ := exec_refines_step rep fit
+    obtain ⟨next, moved, after, good, _⟩ :=
+      completed_eq (z := state) post ok (Mazesoba.step cfg logical c).result
+    unfold exec at result
+    exact ⟨next, by simp [trackedWork, hashOf, result, trackedReply, moved], good, _, after⟩
 
 /-- The entire result and trade stream, stored book and compact tracker
 are identical for every partition, even with empty and short spans. -/
@@ -209,9 +220,9 @@ theorem tracked_refines (r : Rep cfg z.book s) (valid : z.OK cfg opts)
       (fun x hx => fits x (List.mem_cons_of_mem _ hx))
     refine ⟨out, ?_, rep, clock, ?_⟩
     · unfold exec at result
-      unfold direct hashOf at tail
-      simp only [direct, List.map_cons, dispatchTracked, hashOf, result, trackedReply,
-        moved, Report.follow, tail, run, Outcome.events]
+      unfold direct hashOf dispatchTracked at tail
+      simp only [direct, List.map_cons, dispatchTracked, Execution.report_apply, trackedWork, hashOf,
+        result, trackedReply, moved, Report.follow, tail, run, Outcome.events]
     rw [final, tracked]
     rfl
 
