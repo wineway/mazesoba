@@ -238,8 +238,7 @@ void budgets() {
     static_assert(detail::default_shared_slots(none) == none);
 
     using defaults = order_book<2, 3>;
-    using shared = order_book<2, 3, u64, u64, true, tree_kind::bplus, id_index_kind::linear,
-                              tree_options{}, maker_lookup::by_id, shared_blocks>;
+    using shared = order_book_with<2, 3, {.storage = shared_blocks}>;
     defaults standard({35});
     shared automatic({35}), compact({35, {}, 0, 35}), padded({35, {}, 0, 96});
     CHECK(standard.capacity() == 35 && standard.order_slots() == 35);

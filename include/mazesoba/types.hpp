@@ -77,6 +77,21 @@ struct tree_options {
     bool split_prices{};
 };
 
+// Compile-time policies for order_book_with. Capacity and the initial
+// price range belong to the book's runtime config.
+struct book_options {
+    bool hybrid{true};
+    tree_kind tree{tree_kind::bplus};
+    id_index_kind ids{id_index_kind::linear};
+    tree_options nodes{};
+    maker_lookup maker{maker_lookup::by_id};
+    order_storage storage{default_order_storage};
+    window_mode window{window_mode::fixed};
+    tracking_options tracking{};
+};
+
+inline constexpr book_options default_book_options{};
+
 struct cancel_order {
     order_id id;
     bool operator==(const cancel_order&) const = default;

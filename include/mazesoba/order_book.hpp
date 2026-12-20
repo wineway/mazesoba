@@ -37,10 +37,13 @@ struct memory_usage {
 // lifetime must cover the book. No allocation or suspension inside apply.
 template <unsigned PricePrecision, unsigned QuantityPrecision,
           representation PriceRep = std::uint64_t, representation QuantityRep = std::uint64_t,
-          bool UseHybrid = true, tree_kind Tree = tree_kind::bplus,
-          id_index_kind IdIndex = id_index_kind::linear, tree_options Options = tree_options{},
-          maker_lookup Maker = maker_lookup::by_id, order_storage Storage = default_order_storage,
-          window_mode Window = window_mode::fixed, tracking_options Tracking = tracking_options{}>
+          bool UseHybrid = default_book_options.hybrid, tree_kind Tree = default_book_options.tree,
+          id_index_kind IdIndex = default_book_options.ids,
+          tree_options Options = default_book_options.nodes,
+          maker_lookup Maker = default_book_options.maker,
+          order_storage Storage = default_book_options.storage,
+          window_mode Window = default_book_options.window,
+          tracking_options Tracking = default_book_options.tracking>
     requires(PricePrecision <= std::numeric_limits<PriceRep>::digits10 &&
              QuantityPrecision <= std::numeric_limits<QuantityRep>::digits10 &&
              (Tree == tree_kind::bplus || Tree == tree_kind::btree) &&
@@ -656,5 +659,15 @@ private:
                                              detail::window_tracker<PriceRep, Tracking>, no_tracker>
         tracker_;
 };
+
+// Named policies resolve to the same constrained order_book specialization.
+// For example, order_book_with<2, 3, {.window = window_mode::adaptive}>.
+template <unsigned PricePrecision, unsigned QuantityPrecision,
+          book_options Options = default_book_options, representation PriceRep = std::uint64_t,
+          representation QuantityRep = std::uint64_t>
+using order_book_with =
+    order_book<PricePrecision, QuantityPrecision, PriceRep, QuantityRep, Options.hybrid,
+               Options.tree, Options.ids, Options.nodes, Options.maker, Options.storage,
+               Options.window, Options.tracking>;
 
 } // namespace mazesoba

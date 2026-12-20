@@ -154,10 +154,11 @@ digest replay(const input& data, measurement& m, counters& perf) {
 template <mazesoba::window_mode Mode, bool Hybrid = true,
           tracking_options Tracking = tracking_options{}, unsigned Pace = 0>
 measurement measure(const input& data, bool hardware) {
-    using book = mazesoba::order_book<2, 3, u64, u64, Hybrid, mazesoba::tree_kind::bplus,
-                                      mazesoba::id_index_kind::linear, mazesoba::tree_options{},
-                                      mazesoba::maker_lookup::by_id, profiles::selected.storage,
-                                      Mode, Tracking>;
+    using book = mazesoba::order_book_with<2, 3,
+                                           {.hybrid = Hybrid,
+                                            .storage = profiles::selected.storage,
+                                            .window = Mode,
+                                            .tracking = Tracking}>;
     measurement m;
     counters perf;
     if (hardware) {

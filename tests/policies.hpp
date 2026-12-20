@@ -11,15 +11,21 @@ template <bool Tuned, class P, class Q, bool Hybrid, mazesoba::tree_kind Tree,
           mazesoba::order_storage Storage = mazesoba::default_order_storage,
           mazesoba::window_mode Window = mazesoba::window_mode::fixed,
           mazesoba::tracking_options Tracking = mazesoba::tracking_options{}>
-using book = mazesoba::order_book<PricePrecision, QuantityPrecision, P, Q, Hybrid, Tree, Ids,
-                                  mazesoba::tree_options{.simd_search = Tuned,
-                                                         .masked_shifts = Tuned && sizeof(P) == 8,
-                                                         .split_prices = Tuned && sizeof(P) == 16},
-                                  !Tuned || Ids == mazesoba::id_index_kind::linear
-                                      ? mazesoba::maker_lookup::by_id
-                                      : (Tree == mazesoba::tree_kind::bplus
-                                             ? mazesoba::maker_lookup::bucket
-                                             : mazesoba::maker_lookup::home_lane),
-                                  Storage, Window, Tracking>;
+using book = mazesoba::order_book_with<PricePrecision, QuantityPrecision,
+                                       {.hybrid = Hybrid,
+                                        .tree = Tree,
+                                        .ids = Ids,
+                                        .nodes = {.simd_search = Tuned,
+                                                  .masked_shifts = Tuned && sizeof(P) == 8,
+                                                  .split_prices = Tuned && sizeof(P) == 16},
+                                        .maker = !Tuned || Ids == mazesoba::id_index_kind::linear
+                                                     ? mazesoba::maker_lookup::by_id
+                                                     : (Tree == mazesoba::tree_kind::bplus
+                                                            ? mazesoba::maker_lookup::bucket
+                                                            : mazesoba::maker_lookup::home_lane),
+                                        .storage = Storage,
+                                        .window = Window,
+                                        .tracking = Tracking},
+                                       P, Q>;
 
 } // namespace test

@@ -77,8 +77,9 @@ and posts increased in the tree-only case.
 
 In the ordinary Release executable, omit `--order-slots` for Flat or supply
 `--order-slots=0` for Shared with the automatic budget. The benchmark
-chooses the storage policy before timing. In C++, select the policy with
-the [tenth template argument](../README.md#order-storage).
+chooses the storage policy before timing. In C++, set
+[`.storage = order_storage::shared_blocks`](../README.md#order-storage)
+to use the shared pool.
 
 ```sh
 bench=build/release/mazesoba_bench

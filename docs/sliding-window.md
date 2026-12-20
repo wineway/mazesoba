@@ -12,26 +12,21 @@ compare the same command log across policies.
 
 ## API
 
-The last two template arguments of `order_book` select `window_mode` and
-`tracking_options`. Existing instantiations keep their behavior. Both
-sliding modes require `UseHybrid = true`. They work with B+ trees and
+Set `.window` and optionally `.tracking` in the
+[compile-time options](../README.md#compile-time-options). Both sliding
+modes require `.hybrid = true`, the default. They work with B+ trees and
 B-trees, either ID index, and 64-bit or 128-bit prices and quantities.
 
 ```cpp
 #include <mazesoba/order_book.hpp>
 
 using namespace mazesoba;
-using u64 = std::uint64_t;
-
-template <window_mode Mode, tracking_options Options = tracking_options{}>
-using book = order_book<2, 3, u64, u64, true, tree_kind::bplus,
-                        id_index_kind::linear, tree_options{}, maker_lookup::by_id,
-                        default_order_storage, Mode, Options>;
+using manual = order_book_with<2, 3, {.window = window_mode::manual}>;
+using automatic = order_book_with<2, 3, {.window = window_mode::adaptive}>;
 
 int main() {
-    book<window_mode::manual> quotes({.max_orders = 100'000,
-                                      .dense_start = {100}, .dense_width = 8});
-    using order = decltype(quotes)::limit_order;
+    manual quotes({.max_orders = 100'000, .dense_start = {100}, .dense_width = 8});
+    using order = manual::limit_order;
     if (quotes.apply(order{{1}, side::buy, {100}, {5}}).code != status::accepted ||
         quotes.apply(order{{2}, side::sell, {108}, {7}}).code != status::accepted) {
         return 1;
@@ -43,7 +38,6 @@ int main() {
         return 2;
     }
 
-    using automatic = book<window_mode::adaptive, tracking_options{64, 3}>;
     automatic dest({.max_orders = 100'000, .dense_start = {90}, .dense_width = 65});
     if (dest.restore(quotes.capture()) != snapshot_error::none) {
         return 3;

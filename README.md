@@ -81,8 +81,8 @@ Omit the trade callback to discard individual fill reports.
 
 ## Precision and integer widths
 
-`order_book<PricePrecision, QuantityPrecision, PriceRep, QuantityRep, UseHybrid, Tree, IdIndex, Options, Maker, Storage, Window, Tracking>`
-accepts scaled unsigned integers. Only the first two parameters are required. The caller parses
+`order_book<PricePrecision, QuantityPrecision>` accepts scaled unsigned integers.
+The next two arguments optionally select the price and quantity types. The caller parses
 external messages, scales the values, and checks their ranges. Read the raw integer through
 `.value`. Prices, quantities, and order IDs have distinct types. Changing a field's precision
 also changes its type.
@@ -102,29 +102,65 @@ At 18 decimal places, `uint64_t` represents at most 18.446744073709551615. Choos
 quantity widths independently for each instrument. Matching uses integer comparisons and
 subtraction.
 
+## Compile-time options
+
+Use `order_book<2, 3>` for the defaults. To change a policy, pass a
+`book_options` value as the third argument of `order_book_with`. Specify
+only the fields you need, in declaration order. The optional price and
+quantity types follow the options and default to `std::uint64_t`.
+
+```cpp
+using namespace mazesoba;
+using shared = order_book_with<2, 3, {.storage = order_storage::shared_blocks}>;
+using tracking_book = order_book_with<2, 3, {.window = window_mode::adaptive}>;
+
+constexpr book_options settings{
+    .ids = id_index_kind::grouped,
+    .maker = maker_lookup::bucket,
+    .window = window_mode::adaptive,
+    .tracking = {.sample_interval = 32, .confirmations = 2},
+};
+using regular = order_book_with<2, 3, settings>;
+using wide_price = order_book_with<18, 3, settings, uint128_t>;
+```
+
+| Field | Default | Selects |
+|---|---|---|
+| `hybrid` | `true` | Dense array and bitmaps alongside the sparse trees |
+| `tree` | `tree_kind::bplus` | Sparse price tree |
+| `ids` | `id_index_kind::linear` | Order ID index |
+| `nodes` | `tree_options{}` | Sparse node search, shifts and layout |
+| `maker` | `maker_lookup::by_id` | Lookup when removing a filled maker |
+| `storage` | `order_storage::flat` | Order pool |
+| `window` | `window_mode::fixed` | Price window movement |
+| `tracking` | `tracking_options{64, 3}` | Adaptive sampling interval and confirmations |
+
+`order_book_with` aliases the same `order_book` specialization as the
+equivalent positional arguments. Existing calls keep their meaning.
+The compiler checks policy combinations. Pass capacity, the initial dense
+range and any shared slot budget to the constructor.
+
 ## Capacity and price indexes
 
-The fifth template parameter, `bool UseHybrid = true`, controls whether the book includes
-the dense array and hierarchical bitmaps. The sixth, `tree_kind Tree = tree_kind::bplus`,
-selects the tree for sparse prices. Inspect the choices at compile time through
+Use `.hybrid` to control the dense array and hierarchical bitmaps and
+`.tree` to select the tree for sparse prices. Inspect the choices at compile time through
 `book::use_hybrid` and `book::sparse_tree`.
 
 ```cpp
 using namespace mazesoba;
-using u64 = std::uint64_t;
-using pure = order_book<2, 3, u64, u64, false>;                     // B+ tree only
-using hybrid = order_book<2, 3, u64, u64, true>;                    // Array, bitmaps, and B+ tree
-using pure_b = order_book<2, 3, u64, u64, false, tree_kind::btree>; // B-tree only
-using hybrid_b = order_book<2, 3, u64, u64, true, tree_kind::btree>;
+using pure = order_book_with<2, 3, {.hybrid = false}>;  // B+ tree only
+using hybrid = order_book<2, 3>;                       // Array, bitmaps and B+ tree
+using pure_b = order_book_with<2, 3, {.hybrid = false, .tree = tree_kind::btree}>;
+using hybrid_b = order_book_with<2, 3, {.tree = tree_kind::btree}>;
 
 pure a({.max_orders = 100'000});
 hybrid_b b({.max_orders = 100'000, .dense_start = {9'900}, .dense_width = 201});
 ```
 
-Choose `false` for a tree-only book. This specialization keeps one tree per side and omits
+Choose `.hybrid = false` for a tree-only book. This specialization keeps one tree per side and omits
 range checks, the array, and both bitmap objects. It requires `dense_start` and `dense_width`
-to be zero. The default `true` preserves compatibility with four-argument instantiations.
-A zero width routes every price through a tree while retaining the hybrid logic.
+to be zero. In a hybrid book, a zero width routes every price through a tree
+while retaining the hybrid logic.
 See the [benchmark results](docs/performance.md) for a comparison.
 
 Set `max_orders` to the maximum number of live orders, from 1 through `2^32 - 1`
@@ -155,23 +191,20 @@ most one level in and one out, regardless of price distance. The array
 continues to hold 32-bit level IDs. Orders and FIFO links stay in their pools.
 
 ```cpp
-using tracking_book = mazesoba::order_book<
-    2, 3, std::uint64_t, std::uint64_t, true, mazesoba::tree_kind::bplus,
-    mazesoba::id_index_kind::linear, mazesoba::tree_options{}, mazesoba::maker_lookup::by_id,
-    mazesoba::default_order_storage, mazesoba::window_mode::adaptive>;
+using namespace mazesoba;
+using tracking_book = order_book_with<2, 3, {.window = window_mode::adaptive}>;
 tracking_book moving({.max_orders = 100'000, .dense_start = {9'900}, .dense_width = 201});
 ```
 
 ### Order ID index
 
-The seventh template argument is `id_index_kind IdIndex = id_index_kind::linear`.
+Select the ID index with `.ids`. The default is `id_index_kind::linear`.
 Inspect it through `book::id_policy`. Both choices reserve at least two slots per
 possible live order and check the complete 64-bit ID on candidate matches.
 
 ```cpp
 using namespace mazesoba;
-using grouped = order_book<2, 18, std::uint64_t, uint128_t, true,
-                           tree_kind::bplus, id_index_kind::grouped>;
+using grouped = order_book_with<2, 18, {.ids = id_index_kind::grouped}, std::uint64_t, uint128_t>;
 grouped book_with_groups({.max_orders = 100'000, .dense_start = {9900}, .dense_width = 201});
 ```
 
@@ -188,19 +221,24 @@ See the [paired results and offline trace format](docs/index-performance.md).
 
 ### Optional price and maker optimizations
 
-The eighth argument is a `tree_options` value. The ninth is a `maker_lookup`
-policy. All price options default to `false` and the default maker lookup is
-`by_id`. The first seven parameters retain their previous meanings.
+Set `.nodes` to a `tree_options` value and `.maker` to a `maker_lookup`
+policy. All price options default to `false`. Maker lookup policies other
+than `by_id` require grouped IDs.
 
 ```cpp
 using namespace mazesoba;
-using u64 = std::uint64_t;
-constexpr tree_options sparse{.simd_search = true, .masked_shifts = true};
-using fast = order_book<2, 3, u64, u64, false, tree_kind::bplus,
-                        id_index_kind::grouped, sparse, maker_lookup::bucket>;
-constexpr tree_options wide{.simd_search = true, .split_prices = true};
-using split = order_book<18, 3, uint128_t, u64, true, tree_kind::btree,
-                         id_index_kind::linear, wide>;
+constexpr book_options sparse{
+    .hybrid = false,
+    .ids = id_index_kind::grouped,
+    .nodes = {.simd_search = true, .masked_shifts = true},
+    .maker = maker_lookup::bucket,
+};
+using fast = order_book_with<2, 3, sparse>;
+constexpr book_options wide{
+    .tree = tree_kind::btree,
+    .nodes = {.simd_search = true, .split_prices = true},
+};
+using split = order_book_with<18, 3, wide, uint128_t>;
 ```
 
 | Option | Effect |
@@ -228,21 +266,18 @@ A cancellation or full fill puts its slot on a free list for immediate reuse
 at any price. This keeps posting and cancellation cheap and makes the slot
 count equal to `max_orders`.
 
-To group orders at a price, select `order_storage::shared_blocks` as the tenth
-template argument. A new order tries the eight-order block at its FIFO tail,
+To group orders at a price, set `.storage = order_storage::shared_blocks`.
+A new order tries the eight-order block at its FIFO tail,
 then an empty block. If needed, it borrows a free slot from a different
 price. FIFO priority and the logical snapshot format are the same for all pools.
 
 ```cpp
 using namespace mazesoba;
-using u64 = std::uint64_t;
 using book = order_book<2, 3>;
-using shared = order_book<2, 3, u64, u64, true, tree_kind::bplus,
-                          id_index_kind::linear, tree_options{},
-                          maker_lookup::by_id, order_storage::shared_blocks>;
+using shared = order_book_with<2, 3, {.storage = order_storage::shared_blocks}>;
 
 book orders({.max_orders = 1'000'000});      // 1,000,000 slots
-shared grouped({.max_orders = 1'000'000});   // 2,500,000 slots
+shared padded({.max_orders = 1'000'000});    // 2,500,000 slots
 shared compact({.max_orders = 1'000'000, .order_slots = 1'000'000});
 ```
 

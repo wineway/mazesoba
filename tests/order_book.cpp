@@ -37,6 +37,33 @@ static_assert(!valid_maker<id_index_kind::grouped, static_cast<maker_lookup>(255
 using default_book = order_book<2, 3>;
 using pure_book = order_book<2, 3, u64, u64, false>;
 using grouped_book = order_book<2, 3, u64, u64, true, tree_kind::bplus, id_index_kind::grouped>;
+static_assert(std::same_as<order_book_with<2, 3>, default_book>);
+static_assert(std::same_as<order_book_with<2, 3, {.hybrid = false}>, pure_book>);
+static_assert(std::same_as<order_book_with<2, 3, {.ids = id_index_kind::grouped}>, grouped_book>);
+
+constexpr book_options tuned{.tree = tree_kind::btree,
+                             .ids = id_index_kind::grouped,
+                             .nodes = {.simd_search = true, .split_prices = true},
+                             .maker = maker_lookup::bucket,
+                             .storage = order_storage::shared_blocks,
+                             .window = window_mode::adaptive,
+                             .tracking = {.sample_interval = 32, .confirmations = 2}};
+using positional =
+    order_book<18, 3, u128, u64, true, tree_kind::btree, id_index_kind::grouped,
+               tree_options{.simd_search = true, .split_prices = true}, maker_lookup::bucket,
+               order_storage::shared_blocks, window_mode::adaptive, tracking_options{32, 2}>;
+static_assert(std::same_as<order_book_with<18, 3, tuned, u128>, positional>);
+static_assert(std::same_as<order_book_with<2, 38, {}, u64, u128>, order_book<2, 38, u64, u128>>);
+
+template <book_options Options>
+concept valid_options = requires { typename order_book_with<2, 3, Options>; };
+static_assert(valid_options<tuned>);
+static_assert(!valid_options<book_options{.hybrid = false, .window = window_mode::manual}>);
+static_assert(!valid_options<book_options{.maker = maker_lookup::bucket}>);
+static_assert(!valid_options<book_options{.storage = static_cast<order_storage>(255)}>);
+static_assert(!valid_options<book_options{.window = window_mode::adaptive,
+                                          .tracking = {.sample_interval = 0}}>);
+
 static_assert(default_book::id_policy == id_index_kind::linear);
 static_assert(default_book::storage_policy == order_storage::flat);
 static_assert(pure_book::storage_policy == order_storage::flat);
@@ -358,9 +385,7 @@ void displaced_residual() {
 }
 
 template <window_mode Window, class Key = u64, tracking_options Options = tracking_options{}>
-using sliding_book =
-    order_book<2, 3, Key, u64, true, tree_kind::bplus, id_index_kind::linear, tree_options{},
-               maker_lookup::by_id, default_order_storage, Window, Options>;
+using sliding_book = order_book_with<2, 3, {.window = Window, .tracking = Options}, Key>;
 
 template <class T>
 concept manual_api = requires(T& book) { book.step_toward(typename T::price{}); };
@@ -427,8 +452,7 @@ void manual_window() {
 
 template <order_storage Storage>
 void migrating_queue() {
-    using book = order_book<2, 3, u64, u64, true, tree_kind::bplus, id_index_kind::linear,
-                            tree_options{}, maker_lookup::by_id, Storage, window_mode::manual>;
+    using book = order_book_with<2, 3, {.storage = Storage, .window = window_mode::manual}>;
     using order = book::limit_order;
     using step = book::window_step;
     book actual({32, {100}, 8, Storage == order_storage::shared_blocks ? 32U : 0U});

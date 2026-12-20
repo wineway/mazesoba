@@ -24,7 +24,7 @@ int main() {
     }
 
     const auto checkpoint = orders.capture();
-    using pure_book = order_book<2, 3, std::uint64_t, std::uint64_t, false>;
+    using pure_book = order_book_with<2, 3, {.hybrid = false}>;
     pure_book restored({.max_orders = 1024});
     if (restored.restore(checkpoint) != snapshot_error::none) {
         return 1;
