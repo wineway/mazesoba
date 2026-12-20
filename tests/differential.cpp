@@ -43,6 +43,12 @@ void run(u64 seed, unsigned capacity, unsigned steps, bool wide, test::lean_trac
     const P center = wide ? std::numeric_limits<P>::max() / 2 : 1000;
     const P start = center - 64;
     Book hybrid({capacity, {start}, 129});
+    test::book<Tuned, P, Q, true, tree_kind::bplus, IdIndex, 2, 3, default_order_storage,
+               window_mode::manual>
+        manual({capacity, {start}, 129});
+    test::book<Tuned, P, Q, true, tree_kind::bplus, IdIndex, 2, 3, default_order_storage,
+               window_mode::adaptive, tracking_options{3, 2}>
+        adaptive({capacity, {start}, 129});
     test::book<Tuned, P, Q, false, tree_kind::bplus, IdIndex> tree({capacity});
     test::book<Tuned, P, Q, true, tree_kind::btree, IdIndex> hybrid_btree({capacity, {start}, 129});
     test::book<Tuned, P, Q, false, tree_kind::btree, IdIndex> pure_btree({capacity});
@@ -52,6 +58,9 @@ void run(u64 seed, unsigned capacity, unsigned steps, bool wide, test::lean_trac
     constexpr auto other =
         IdIndex == id_index_kind::linear ? id_index_kind::grouped : id_index_kind::linear;
     test::book<!Tuned, P, Q, true, tree_kind::bplus, other> replay({capacity, {center}, 1});
+    test::book<!Tuned, P, Q, true, tree_kind::btree, other, 2, 3, storage, window_mode::adaptive,
+               tracking_options{1, 1}>
+        tracking({capacity, {center}, 65});
     reference::model<Book> model(capacity);
     const auto checkpoint = steps / 4 + rng() % (steps / 2);
     std::vector<order> previous;
@@ -67,6 +76,8 @@ void run(u64 seed, unsigned capacity, unsigned steps, bool wide, test::lean_trac
     for (unsigned step = 0; step < steps; ++step) {
         if (step == checkpoint) {
             CHECK(replay.restore(pure_btree.capture()) == snapshot_error::none);
+            CHECK(tracking.restore(manual.capture()) == snapshot_error::none);
+            CHECK(tracking.capture() == manual.capture());
             CHECK(replay.capture() == tree.capture());
             if (trace) {
                 const auto saved = pure_btree.capture();
@@ -140,16 +151,43 @@ void run(u64 seed, unsigned capacity, unsigned steps, bool wide, test::lean_trac
             }
         };
         verify(hybrid);
+        verify(manual);
+        verify(adaptive);
+        const auto target = [&]() -> P {
+            switch ((step / 97) % 6) {
+            case 0:
+                return std::numeric_limits<P>::max() - 128;
+            case 1:
+                return 0;
+            case 2:
+                return center + 17;
+            case 3:
+                return center - 100;
+            case 4:
+                return center + step % 89;
+            default:
+                return center - 64;
+            }
+        }();
+        const auto before = manual.window_start().value;
+        const auto moved = manual.step_toward({target});
+        CHECK(moved.error == window_error::none && moved.left <= 1 && moved.entered <= 1);
+        CHECK(moved.start == manual.window_start() &&
+              moved.reached == (moved.start.value == target));
+        CHECK(moved.reached || (before < moved.start.value && moved.start.value < target) ||
+              (target < moved.start.value && moved.start.value < before));
+        CHECK(same_book(manual, state, step % 113 == 0));
         verify(tree);
         verify(hybrid_btree);
         verify(pure_btree);
         verify(alternative);
         if (trace) {
-            trace->command(cmd, expected, fills, hybrid);
+            trace->command(cmd, expected, fills, manual);
         }
         if (step >= checkpoint) {
             replay.prefetch(cmd);
             verify(replay);
+            verify(tracking);
         }
         previous = std::move(state);
     }

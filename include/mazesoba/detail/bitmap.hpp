@@ -52,10 +52,59 @@ public:
         return descend<Descending>(depth_ - 1, 0, words_.back());
     }
 
+    // The current best is known, so its successor is the first remaining
+    // bit in the same direction, wrapping once at the physical boundary.
+    template <bool Descending>
+    [[nodiscard]] index pop_circular(index bit, index width) noexcept {
+        assert(bit < width);
+        auto& word = words_[bit >> 6];
+        if (update<false>(word, bit)) {
+            propagate<false>(bit);
+        } else if (const auto rest = word & (Descending ? through(bit) : from(bit))) {
+            return (bit & ~index{63}) | extreme<Descending>(rest);
+        }
+        const auto after = Descending ? best<true>(0, bit) : best<false>(bit + 1, width);
+        return after == none ? best<Descending>() : after;
+    }
+
+    // Start at the near boundary of [first, last). When the rest of that
+    // word is empty, its parent skips it. The far boundary can be checked
+    // once after descending to the first candidate in price order.
+    template <bool Descending>
+    [[nodiscard]] index best(index first, index last) const noexcept {
+        if (first >= last || !depth_ || !words_.back()) {
+            return none;
+        }
+        auto near = Descending ? last - 1 : first;
+        auto far = Descending ? first : last - 1;
+        for (unsigned layer = 0; layer < depth_; ++layer) {
+            const auto pos = near >> 6;
+            const auto word =
+                words_[offsets_[layer] + pos] & (Descending ? through(near) : from(near));
+            if (word) {
+                const auto bit = descend<Descending>(layer, pos, word);
+                return first <= bit && bit < last ? bit : none;
+            }
+            far >>= 6;
+            if (pos == far) {
+                break;
+            }
+            near = Descending ? pos - 1 : pos + 1;
+        }
+        return none;
+    }
+
     template <bool Descending, class Visitor>
     void visit(Visitor&& visitor) const {
         if (depth_) {
             visit_word<Descending>(depth_ - 1, 0, visitor);
+        }
+    }
+
+    template <bool Descending, class Visitor>
+    void visit(index first, index last, Visitor&& visitor) const {
+        if (first < last && depth_) {
+            visit_range<Descending>(depth_ - 1, 0, first, last - 1, visitor);
         }
     }
 
@@ -65,6 +114,11 @@ public:
     }
 
 private:
+    static constexpr std::uint64_t from(index i) noexcept { return ~std::uint64_t{} << (i & 63); }
+    static constexpr std::uint64_t through(index i) noexcept {
+        return ~std::uint64_t{} >> (63 - (i & 63));
+    }
+
     // Return true when the parent may need updating.
     template <bool Set>
     static bool update(std::uint64_t& word, index bit) noexcept {
@@ -126,6 +180,31 @@ private:
             const auto child = (pos << 6) | bit;
             if (layer == 0) {
                 visitor(child);
+            } else {
+                visit_word<Descending>(layer - 1, child, visitor);
+            }
+            word &= ~(std::uint64_t{1} << bit);
+        }
+    }
+
+    template <bool Descending, class Visitor>
+    void visit_range(unsigned layer, index pos, index first, index end, Visitor& visitor) const {
+        const auto low = first >> (layer * 6);
+        const auto high = end >> (layer * 6);
+        auto word = words_[offsets_[layer] + pos];
+        if (pos == (low >> 6)) {
+            word &= from(low);
+        }
+        if (pos == (high >> 6)) {
+            word &= through(high);
+        }
+        while (word) {
+            const auto bit = extreme<Descending>(word);
+            const auto child = (pos << 6) | bit;
+            if (layer == 0) {
+                visitor(child);
+            } else if (child == low || child == high) {
+                visit_range<Descending>(layer - 1, child, first, end, visitor);
             } else {
                 visit_word<Descending>(layer - 1, child, visitor);
             }

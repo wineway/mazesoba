@@ -30,12 +30,17 @@ schedules.
    visits, header fields and the complete snapshot. `every_prefix` lets
    a caller stop and make these observations at any command boundary.
 
+For moving bounds, [`tracked_restart`](#sliding-windows) extends this result
+to the circular price index and the adaptive sampling clock.
+
 [`default_book`](../lean/Mazesoba/Storage/History.lean) models 64-bit fields,
 a hybrid B+ tree, linear IDs, scalar search and hashing, and shared order
 blocks with an automatic slot budget. It derives the initial representation
 from the configuration and handles any finite command sequence.
 The [shared block proof](#shared-order-blocks) covers both the default
 and every valid explicit budget.
+The [sliding window proof](#sliding-windows) treats maintenance as a
+separate transition on an already represented book.
 
 ### Preconditions
 
@@ -231,6 +236,125 @@ staggered prefetch preserve behavior under scalar and SIMD hashing.
 equality of the entire execution report, including the final storage state,
 with direct execution on the flattened spans.
 
+## Sliding windows
+
+The [window implementation](sliding-window.md) changes how an existing
+price level is found. The logical transition and snapshot format stay the
+same. The proofs take the book immediately after a command as their input.
+
+1. [Dense addressing](../lean/Mazesoba/Storage/Dense.lean) proves the
+   one-subtraction rule for an arbitrary positive width and the 64-bit
+   intermediate bound. Prices retained across a move stay in the same
+   physical cell. A simultaneous exit and entry can reuse one slot.
+   [Price order](../lean/Mazesoba/Storage/Price.lean) proves that splitting
+   a physical walk at the head restores price order on both sides.
+   `Bitmap.pop_circular` justifies continuing from the cleared best bit.
+2. [Movement](../lean/Mazesoba/Storage/Window.lean) minimizes the distance
+   to the target and each live key's next change of membership. The
+   resulting step makes progress without overshoot, changes at most one
+   key each way and preserves routing for every other key. With an unchanged
+   set of `N` distinct live prices, the remaining number of possible
+   crossings decreases on every step short of the target. `catch_up`
+   bounds the total by `2*N + 1`, including a final empty jump.
+3. [Refinement](../lean/Mazesoba/Storage/WindowRefinement.lean) uses the
+   strict spread from `Rep` to prove that the first nonempty side in the
+   chosen direction gives the global band extremum. `nearest_travel` gives
+   the same distance as scanning all prices. `migration_preserves_rows`
+   decodes the three bands after the edge edits. `migration_refines`
+   then follows the original level IDs through the stored FIFO queues
+   and recovers the original best row and logical order sequence.
+4. [Physical cell edits](../lean/Mazesoba/Storage/WindowCells.lean) model a
+   shared array from physical slot to optional level ID and a stored bitmap
+   image per side. `edit_cells` and `edit_mask` clear the outgoing slot
+   before setting the incoming one. `step_visit` walks the resulting bitmap
+   words and reads the resulting slots. It returns exactly the dense portion
+   of the decoded price sequence, including opposite-side slot reuse.
+5. [Sparse edits](../lean/Mazesoba/Storage/WindowTrees.lean) prove that
+   neither edge skips a live price. For each of the four trees, `edit_tree`
+   either keeps the original tree, pops the nearest endpoint with
+   `Sparse.pop_ok` or inserts a fresh row with `Sparse.put_ok`. Both tree
+   kinds preserve the required row partition and structural invariants.
+   Removing an incoming level first leaves room for the outgoing one.
+6. [Tracking](../lean/Mazesoba/Storage/Tracking.lean) models the success
+   clock, midpoint, clamping, confirmation streak, retargeting, reversal and
+   pauses. `idle` and `countdown` justify deferring quote reads with no
+   streak or target. `maintenance_refines` composes the zero-or-one-step
+   policy with the row and queue proof. Rejections preserve the tracker.
+   Width zero is a separate no-movement case. The
+   [compact tracker](../lean/Mazesoba/Storage/TrackingState.lean) stores
+   a countdown, a confirmation count and one price. `Tracker.complete_eq`
+   proves that decoding the result of each command gives the explicit
+   control state, even when a reversal starts a new streak or the target
+   is zero.
+7. [Combined storage](../lean/Mazesoba/Storage/WindowStorage.lean) starts
+   with `fixed_store`, which reuses an existing hybrid index at head zero.
+   `step_refines` and `adaptive_store_refines` walk the edited trees and
+   bitmap images, fetch the rows by level ID, and follow the unchanged
+   stored queues. They recover both cached best rows and both logical
+   order sequences. `store_entries` counts the actual post-edit forest.
+   `store_budget` applies the shared arena bound with room for the two
+   nodes of a root split.
+8. [Changing execution bounds](../lean/Mazesoba/Storage/WindowProjection.lean)
+   connects the circular store to the storage interpreter. `physical_ok`
+   gives an equivalent physical view of its occupied cells at the current
+   head. After a move, `project_rep` reads the edited sparse trees, bitmap
+   words and slots. It expresses dense positions as logical offsets for
+   the next command, preserves the edited sparse shapes and leaf links,
+   and reconciles the arena count. It proves `Rep` at the new bounds
+   with unchanged order and level pools, ID bindings, hints, queue links,
+   items, cached best rows and ordered level IDs. `reframe_step` uses
+   this representation as the next command's input.
+9. [Command completion and batching](../lean/Mazesoba/Storage/WindowReady.lean)
+   drive the compact tracker from the interpreter's post-command best
+   quotes and result. `prices_step` proves that one key per level gives
+   the same movement as scanning every logical order, including duplicates.
+   `tracked_refines` executes a finite log with changing bounds. It
+   compares all trades, results, the final represented book, frame and
+   tracker with a sequential logical run. `tracked_partition` proves that
+   scheduling prepared hashes across arbitrary spans preserves the result,
+   including the sampling phase and any pending target.
+10. [Manual steps and recovery](../lean/Mazesoba/Storage/WindowLifecycle.lean)
+    connect the same representation to snapshots. `manual_continue`
+    proves that capture and any subsequent command sequence agree with
+    the original book, including a disabled window or invalid target.
+    `rollback_tracked` preserves the original logical book, frame and
+    compact tracker on failure. `migrate_tracked` preserves the destination
+    frame and resets sampling on success. `tracked_restart` compares two
+    adaptive configurations across a checkpoint. Continuing the source
+    and resuming the destination through different batch schedules yield
+    the same public observations and the unique legal event history. The
+    joint trace also agrees with `wRun` over bounded integers.
+
+The coordinate changes in this proof express the same bitmap contents in
+physical and logical order. The C++ implementation updates the actual
+ring in place. The proof treats node slots up to renaming, with the
+pool accounting described below. It does not verify machine code or
+predict performance.
+
+The [window exporter](../tests/lean_window.cpp) and [Lean checker](../lean/WindowCheck.lean)
+compare **43,916 records**. The 44 headers describe 24 manual cases with
+3,072 steps and 20 adaptive cases with 40,800 commands. The manual oracle
+scans every live price and checks the head, bounds, counts, status, extrema
+and full level-ID walk. For adaptive cases the checker reads the actual
+input commands using the [shared protocol](../lean/Mazesoba/Trace.lean).
+It executes the logical, bounded and storage models. It derives quotes,
+occupied prices and tracking decisions independently of C++. Every command
+checks the trade stream, result, full FIFO sequence, both bests, lookup
+of the command ID, current start and optional target. The storage execution
+also checks node counts, placement, snapshot order and both extremes
+of each side's index.
+
+The traces include 80 multi-level sweeps with eight or nine trades,
+40 rejections at capacity and 54 pending targets at zero. Ten negative
+controls corrupt a movement, crossing count, level ID, tracked start,
+status, quote, FIFO quantity, ID lookup, maker ID or pending zero target.
+The checker must reject each at the changed record.
+
+```sh
+build/release/tests/mazesoba_lean_window --lean-trace build/windows.txt
+lean/.lake/build/bin/windowCheck build/windows.txt
+```
+
 ## Model boundary
 
 These theorems apply to Lean definitions. Several choices keep them
@@ -326,6 +450,14 @@ lean/.lake/build/bin/storageCheck build/structures.txt
 ```
 
 ## Revisions and checks
+
+### Sliding window verification
+
+Lean 4.19.0 checked 415 required theorems and audited 3,504 theorem declarations
+in a clean build. The policy checker covered 1,600 restarts, maximum capacities
+and fault controls. The exporters matched 225,283 storage records, 43,916
+window records and 252,088 public observations. See the
+[test and benchmark report](sliding-window.md) for the C++ checks.
 
 ### Shared block fast paths
 

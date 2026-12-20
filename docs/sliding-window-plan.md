@@ -7,8 +7,9 @@ indexes](../README.md#capacity-and-price-indexes) as baselines and fallbacks.
 
 This proposal builds on [Mazesoba 8152b00](https://github.com/wineway/mazesoba/tree/8152b00836d21669d6d5b5d5071564bf71ebda29).
 An [independent model](sliding-window-check.py) checks the migration rules.
-The C++ matching engine still uses a fixed dense range. The parameters and
-performance targets below are starting points for the first experiments.
+Phases P0 through P4 are implemented. The [implementation report](sliding-window.md)
+describes the API, proof scope, tests and measurements against the targets below.
+The fixed dense range remains the default.
 
 ## 1. Layout and memory budget
 
@@ -164,7 +165,7 @@ calls, defaults and command types. Start with the hybrid B+ tree.
 Keep `dense_width` fixed and use `dense_start` as the initial lower bound
 in sliding modes.
 
-| Proposed mode | Behavior |
+| Mode | Behavior |
 |---|---|
 | `fixed` | Keep tree-only and fixed hybrid books free of tracking logic. |
 | `manual` | The owner calls `step_toward(target_start)` between commands. Take one step and return the current lower bound, whether the target was reached and the counts of entering and leaving levels. An invalid target returns an error and leaves state unchanged. |
@@ -331,6 +332,6 @@ python3 docs/sliding-window-check.py
   sequence finished within the theoretical bound.
 
 These checks cover migration arithmetic and logical order. Python uses
-arbitrary-precision integers, lists and linear scans. C++ integer overflow,
-bitmap and tree operations, order queues, tracking effectiveness and latency
-still need verification in phases P0 through P4.
+arbitrary-precision integers, lists and linear scans. See the
+[Lean proofs](lean-storage-verification.md#sliding-windows) and
+[C++ results](sliding-window.md) for the other checks.

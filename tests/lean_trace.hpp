@@ -24,7 +24,9 @@ public:
         }
     }
 
-    explicit operator bool() const { return file_.is_open(); }
+    explicit lean_trace(std::ostream& out) : stream_(out) {}
+
+    explicit operator bool() const { return &stream_ != &file_ || file_.is_open(); }
 
     void start(const auto& book) {
         const auto h = book.metadata();
@@ -114,8 +116,6 @@ public:
 private:
     std::ofstream file_;
     std::ostream& stream_ = file_;
-
-    explicit lean_trace(std::ostream& out) : stream_(out) {}
 
     // Reconstruct reference queries directly from its ordered entries.
     template <class Orders>

@@ -17,7 +17,7 @@ ctest --preset debug
 ./build/debug/mazesoba_example
 ```
 
-The `release` preset also builds the order book, tree and node search benchmarks.
+The `release` preset also builds the order book, sliding window, tree and node search benchmarks.
 The `native` preset adds `-march=native` for local tests and benchmarks. Run its
 binaries on a CPU that supports the build target. The optional
 [container comparison](docs/containers.md#reproduce) requires Boost, Abseil and Folly.
@@ -81,7 +81,7 @@ Omit the trade callback to discard individual fill reports.
 
 ## Precision and integer widths
 
-`order_book<PricePrecision, QuantityPrecision, PriceRep, QuantityRep, UseHybrid, Tree, IdIndex, Options, Maker, Storage>`
+`order_book<PricePrecision, QuantityPrecision, PriceRep, QuantityRep, UseHybrid, Tree, IdIndex, Options, Maker, Storage, Window, Tracking>`
 accepts scaled unsigned integers. Only the first two parameters are required. The caller parses
 external messages, scales the values, and checks their ranges. Read the raw integer through
 `.value`. Prices, quantities, and order IDs have distinct types. Changing a field's precision
@@ -135,7 +135,7 @@ outlive the book. Invalid configurations throw `std::invalid_argument`. Allocati
 surface during construction. The breakdown returned by `memory()` excludes the book object
 and allocator overhead.
 
-- The optional `dense_start` and `dense_width` define a fixed range in scaled price units.
+- The optional `dense_start` and `dense_width` define the initial range in scaled price units.
   The range starts at `dense_start` and spans `dense_width` consecutive prices. Its last price
   must fit the price type. The maximum width is `2^32 - 1`.
 - Inside the range, both sides share an array of price level slots and each side has its own
@@ -146,6 +146,21 @@ and allocator overhead.
 - The core `apply` path performs no allocations, locking, clock reads, or I/O. An application
   can create the book on an okonomiyaki shard, supply the shard's memory resource, and
   schedule coroutines between complete commands.
+
+The default `window_mode::fixed` keeps that range in place. Hybrid books can
+opt into a [sliding price window](docs/sliding-window.md). Choose
+`window_mode::manual` to call `step_toward(target_start)` between commands,
+or `window_mode::adaptive` to track the quoted midpoint. Each step moves at
+most one level in and one out, regardless of price distance. The array
+continues to hold 32-bit level IDs. Orders and FIFO links stay in their pools.
+
+```cpp
+using tracking_book = mazesoba::order_book<
+    2, 3, std::uint64_t, std::uint64_t, true, mazesoba::tree_kind::bplus,
+    mazesoba::id_index_kind::linear, mazesoba::tree_options{}, mazesoba::maker_lookup::by_id,
+    mazesoba::default_order_storage, mazesoba::window_mode::adaptive>;
+tracking_book moving({.max_orders = 100'000, .dense_start = {9'900}, .dense_width = 201});
+```
 
 ### Order ID index
 
@@ -261,7 +276,9 @@ The application stores the snapshot and log position at the same command boundar
 persistence, encoding, ordering, and deduplication. Encode logical fields independently of
 the C++ memory layout. The target must be empty and match the snapshot version, integer
 widths, precisions, and maximum live order count. Recovery can change the tree type, hybrid
-setting, dense range, ID index, node layout, maker lookup, order storage and slot budget.
+setting, dense range, window policy, ID index, node layout, maker lookup, order storage
+and slot budget. A successful restore uses the destination's current range and restarts
+automatic sampling. The snapshot omits window position and tracking history.
 These choices leave command, trade and snapshot types unchanged. Restore rebuilds all hints.
 
 ```cpp
@@ -334,7 +351,8 @@ The caller chooses span boundaries for scheduling and committed log progress.
 
 ## Verification and performance
 
-- [Sliding window plan for the hybrid price index](docs/sliding-window-plan.md)
+- [Sliding window API, verification and performance](docs/sliding-window.md)
+- [Sliding window design and test plan](docs/sliding-window-plan.md)
 - [Batch optimization plan for ready commands, sparse trees and snapshot restore](docs/batch-optimization-plan.md)
 - [Order book index optimization plan](docs/index-optimization-plan.md)
 - [SIMD options, benchmark results and reproduction](docs/simd-performance.md)

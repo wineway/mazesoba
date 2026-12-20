@@ -9,6 +9,68 @@
 
 using namespace mazesoba;
 
+void bitmap_ranges() {
+    for (const auto width :
+         {0U, 1U, 2U, 7U, 63U, 64U, 65U, 201U, 4095U, 4096U, 4097U, 8192U, 262145U, 16777217U}) {
+        detail::bitmap bits(width, std::pmr::get_default_resource());
+        std::set<std::uint32_t> expected;
+        const auto check = [&](unsigned first, unsigned last) {
+            const auto begin = expected.lower_bound(first);
+            const auto end = expected.lower_bound(last);
+            CHECK(bits.best<false>(first, last) == (begin == end ? detail::none : *begin));
+            CHECK(bits.best<true>(first, last) == (begin == end ? detail::none : *std::prev(end)));
+            auto it = begin;
+            bits.visit<false>(first, last, [&](auto i) { CHECK(it != end && *it++ == i); });
+            CHECK(it == end);
+            bits.visit<true>(first, last, [&](auto i) { CHECK(it != begin && *--it == i); });
+            CHECK(it == begin);
+        };
+        check(0, width);
+        for (auto i : {0U, 1U, 63U, 64U, 65U, 4095U, 4096U, 262143U, 262144U, width - 1}) {
+            if (i < width) {
+                bits.set(i);
+                expected.insert(i);
+            }
+        }
+        for (unsigned first = 0; first <= width && width <= 201; ++first) {
+            for (auto last = first; last <= width; ++last) {
+                check(first, last);
+            }
+        }
+        std::mt19937 rng(width);
+        for (unsigned i = 0; i < 500 && width; ++i) {
+            const auto bit = static_cast<unsigned>(rng() % width);
+            if (expected.erase(bit)) {
+                bits.reset(bit);
+            } else {
+                bits.set(bit);
+                expected.insert(bit);
+            }
+            const auto other = static_cast<unsigned>(rng() % (width + 1));
+            check(std::min(bit, other), std::max(bit, other));
+            check(bit, bit + 1);
+            check(0, width);
+        }
+        // Any physical bit can be best at a suitable head. Pop in both
+        // directions, including wraparound and the last bit of each layer.
+        while (!expected.empty()) {
+            const auto at = expected.lower_bound(static_cast<unsigned>(rng() % width));
+            const auto bit = at == expected.end() ? *expected.begin() : *at;
+            const auto after = expected.erase(expected.find(bit));
+            const auto next = expected.empty()          ? detail::none
+                              : after == expected.end() ? *expected.begin()
+                                                        : *after;
+            const auto prev = expected.empty()            ? detail::none
+                              : after == expected.begin() ? *expected.rbegin()
+                                                          : *std::prev(after);
+            CHECK(bits.pop_circular<true>(bit, width) == prev);
+            bits.set(bit);
+            CHECK(bits.pop_circular<false>(bit, width) == next);
+            check(0, width);
+        }
+    }
+}
+
 void bitmap_test() {
     constexpr std::uint32_t width = 64 * 64 * 64 + 65;
     for (const auto count : {0U, 1U, 63U, 64U, 65U, 4096U, 4097U, width}) {
@@ -236,6 +298,7 @@ void check_price_indices() {
 }
 
 int main() {
+    bitmap_ranges();
     bitmap_test();
     id_test<detail::id_index>();
     id_test<detail::grouped_id_index<>>();

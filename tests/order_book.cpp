@@ -356,7 +356,207 @@ void displaced_residual() {
     CHECK(book.empty() && book.restore(state) == snapshot_error::none);
 }
 
+template <window_mode Window, class Key = u64, tracking_options Options = tracking_options{}>
+using sliding_book =
+    order_book<2, 3, Key, u64, true, tree_kind::bplus, id_index_kind::linear, tree_options{},
+               maker_lookup::by_id, default_order_storage, Window, Options>;
+
+template <class T>
+concept manual_api = requires(T& book) { book.step_toward(typename T::price{}); };
+template <bool Hybrid, window_mode Mode, tracking_options Options = tracking_options{}>
+concept valid_window = requires {
+    typename order_book<2, 3, u64, u64, Hybrid, tree_kind::bplus, id_index_kind::linear,
+                        tree_options{}, maker_lookup::by_id, default_order_storage, Mode, Options>;
+};
+static_assert(!valid_window<false, window_mode::manual>);
+static_assert(!valid_window<false, window_mode::adaptive>);
+static_assert(!valid_window<true, window_mode::adaptive, tracking_options{0, 1}>);
+static_assert(!valid_window<true, window_mode::adaptive, tracking_options{1, 0}>);
+static_assert(default_book::window_policy == window_mode::fixed);
+static_assert(!manual_api<pure_book> && !manual_api<default_book>);
+static_assert(manual_api<sliding_book<window_mode::manual>>);
+static_assert(!manual_api<sliding_book<window_mode::adaptive>>);
+static_assert(std::same_as<sliding_book<window_mode::manual>::snapshot, default_book::snapshot>);
+
+void manual_window() {
+    using book = sliding_book<window_mode::manual>;
+    using order = book::limit_order;
+    using step = book::window_step;
+    book empty_range({9, {100}, 0});
+    CHECK(empty_range.step_toward({101}) == step{{100}, false});
+    CHECK(empty_range.step_toward({100}) == step{{100}, true});
+
+    book actual({9, {100}, 8});
+    for (u64 p : {100U, 101U, 102U, 106U, 107U, 108U, 109U}) {
+        CHECK(actual.apply(order{{p}, p <= 102 ? buy : sell, {p}, {1}}).code == accepted);
+    }
+    const auto source = actual.capture();
+    CHECK(actual.step_toward({102}) == step{{101}, false, 1, 1});
+    CHECK(actual.step_toward({102}) == step{{102}, true, 1, 1});
+    CHECK(actual.step_toward({~u64{}}) == step{{102}, false, 0, 0, window_error::invalid_target});
+    CHECK(actual.window_start().value == 102 && actual.window_width() == 8);
+    CHECK(actual.capture() == source);
+    CHECK(actual.best_bid()->value == 102 && actual.best_ask()->value == 106);
+    CHECK(actual.step_toward({50}) == step{{101}, false, 1, 1});
+    CHECK(actual.step_toward({500}) == step{{102}, false, 1, 1});
+    CHECK(actual.restore(source) == snapshot_error::not_empty);
+    CHECK(actual.window_start().value == 102 && actual.capture() == source);
+    pure_book pure({9});
+    CHECK(pure.restore(actual.capture()) == snapshot_error::none);
+    book dest({9, {100}, 8});
+    CHECK(dest.step_toward({102}).reached);
+    auto invalid = source;
+    invalid.orders.back().id = invalid.orders.front().id;
+    CHECK(dest.restore(invalid) == snapshot_error::duplicate_id);
+    CHECK(dest.empty() && dest.window_start().value == 102);
+    CHECK(dest.restore(pure.capture()) == snapshot_error::none);
+    CHECK(dest.capture() == source && dest.window_start().value == 102);
+    u64 next = 106;
+    const order sweep{{500}, buy, {200}, {5}};
+    const auto result = dest.apply(sweep, [&](const book::trade& trade) noexcept {
+        CHECK(trade.execution_price.value == next && trade.maker.value == next++);
+    });
+    CHECK(next == 110 && result.remaining.value == 1);
+    CHECK(pure.apply(sweep) == result && dest.capture() == pure.capture());
+    CHECK(dest.step_toward({98}) == step{{101}, false, 1, 0});
+    CHECK(dest.step_toward({98}) == step{{100}, false, 1, 0});
+    CHECK(dest.step_toward({98}).reached);
+    CHECK(dest.best_bid()->value == 200 && !dest.best_ask());
+}
+
+void migrating_queue() {
+    using book = sliding_book<window_mode::manual>;
+    using order = book::limit_order;
+    book actual({32, {100}, 8, 32});
+    for (u64 i = 0; i < 32; ++i) {
+        CHECK(actual.apply(order{{i}, sell, {104}, {2}}).code == accepted);
+    }
+    CHECK(actual.apply(order{{50}, sell, {105}, {1}}).code == capacity_exceeded);
+    for (u64 i : {0U, 15U, 31U}) {
+        CHECK(actual.apply(cancel_order{{i}}).code == cancelled);
+    }
+    const auto before = actual.capture();
+    CHECK(actual.step_toward({130}) == book::window_step{{105}, false, 0, 1});
+    CHECK(actual.capture() == before);
+    for (u64 i : {1U, 16U, 30U}) {
+        CHECK(actual.apply(cancel_order{{i}}).code == cancelled);
+    }
+    CHECK(actual.apply(order{{0}, sell, {104}, {3}}).code == accepted);
+    CHECK(actual.apply(order{{99}, buy, {104}, {1}}).filled.value == 1);
+    CHECK(actual.find({2})->amount.value == 1);
+    CHECK(actual.step_toward({90}) == book::window_step{{104}, false, 1, 0});
+    const auto expected = actual.capture();
+    std::size_t n = 0;
+    const auto result =
+        actual.apply(order{{99}, buy, {104}, {55}}, [&](const book::trade& t) noexcept {
+            CHECK(n < expected.orders.size() && t.maker == expected.orders[n].id);
+            CHECK(t.amount == expected.orders[n++].amount);
+        });
+    CHECK(n == 27 && result.remaining.value == 1 && actual.size() == 1);
+}
+
+void tracking_clock() {
+    using book = sliding_book<window_mode::adaptive>;
+    using order = book::limit_order;
+    book actual({2, {}, 16});
+    CHECK(actual.apply(order{{1}, buy, {100}, {1}}).code == accepted);
+    CHECK(actual.apply(order{{2}, sell, {101}, {500}}).code == accepted);
+    const order partial{{3}, buy, {101}, {1}};
+    for (unsigned i = 3; i <= 192; ++i) {
+        CHECK(!actual.window_target() && actual.window_start().value == 0);
+        CHECK(actual.apply(cancel_order{{99}}).code == unknown_id);
+        CHECK(actual.apply(order{{4}, buy, {50}, {1}}).code == capacity_exceeded);
+        CHECK(actual.apply(order{{2}, buy, {0}, {0}}).code == invalid_price);
+        CHECK(actual.apply(order{{1}, sell, {101}, {1}}).code == duplicate_id);
+        CHECK(actual.apply(partial).filled.value == 1);
+    }
+    CHECK(actual.window_start().value == 85 && actual.window_target()->value == 92);
+    const auto in_flight = actual.capture();
+    CHECK(actual.restore(in_flight) == snapshot_error::not_empty);
+    CHECK(actual.window_start().value == 85 && actual.window_target()->value == 92);
+    pure_book tree({2});
+    CHECK(tree.restore(in_flight) == snapshot_error::none && tree.capture() == in_flight);
+    book destination({2, {71}, 16});
+    CHECK(destination.restore(tree.capture()) == snapshot_error::none);
+    CHECK(destination.window_start().value == 71 && !destination.window_target());
+    CHECK(actual.apply(cancel_order{{99}}).code == unknown_id);
+    CHECK(actual.window_start().value == 85 && actual.window_target()->value == 92);
+    CHECK(actual.apply(partial).filled.value == 1);
+    CHECK(actual.window_start().value == 86 && actual.window_target()->value == 92);
+    CHECK(actual.apply(partial).filled.value == 1);
+    CHECK(actual.window_start().value == 92 && !actual.window_target());
+    CHECK(actual.apply(cancel_order{{1}}).code == cancelled);
+    CHECK(actual.apply(cancel_order{{2}}).code == cancelled);
+    default_book original({2, {1000}, 3});
+    CHECK(original.apply(order{{1}, buy, {200}, {1}}).code == accepted);
+    CHECK(original.apply(order{{2}, sell, {201}, {500}}).code == accepted);
+    auto state = original.capture();
+    auto bad = state;
+    bad.orders.back().id = {1};
+    CHECK(actual.restore(bad) == snapshot_error::duplicate_id && actual.empty());
+    CHECK(actual.window_start().value == 92 && !actual.window_target());
+    CHECK(actual.restore(state) == snapshot_error::none && actual.capture() == state);
+    for (unsigned i = 1; i <= 192; ++i) {
+        CHECK(actual.window_start().value == 92);
+        CHECK(actual.apply(order{{3}, buy, {201}, {1}}).filled.value == 1);
+    }
+    CHECK(actual.window_start().value == 185 && actual.window_target()->value == 192);
+    CHECK(actual.apply(cancel_order{{1}}).code == cancelled);
+    CHECK(actual.window_start().value == 185 && !actual.window_target());
+}
+
+void failed_restore_clock() {
+    using book = sliding_book<window_mode::adaptive, u64, tracking_options{5, 1}>;
+    using order = book::limit_order;
+    book actual({2, {10}, 16});
+    CHECK(actual.apply(order{{1}, buy, {12}, {1}}).code == accepted);
+    CHECK(actual.apply(cancel_order{{1}}).code == cancelled);
+    auto header = actual.metadata();
+    header.order_count = 2;
+    const std::array invalid{order{{1}, buy, {12}, {1}}, order{{1}, sell, {14}, {1}}};
+    CHECK(actual.restore(header, invalid) == snapshot_error::duplicate_id);
+    CHECK(actual.empty() && actual.window_start().value == 10);
+    // The failed rebuild must preserve the first two successes on the clock.
+    CHECK(actual.apply(order{{2}, buy, {100}, {1}}).code == accepted);
+    CHECK(actual.apply(order{{3}, sell, {101}, {10}}).code == accepted);
+    CHECK(actual.window_start().value == 10 && !actual.window_target());
+    CHECK(actual.apply(order{{4}, buy, {101}, {1}}).filled.value == 1);
+    CHECK(actual.window_start().value == 85 && actual.window_target()->value == 92);
+}
+
+template <class Key>
+void tracking_decisions() {
+    detail::window_tracker<Key, tracking_options{1, 2}> tracker;
+    const auto sample = [&](Key b, Key a) {
+        return tracker.observe(100, 16, b, a);
+    };
+    CHECK(!sample(104, 105) && !sample(111, 112)); // Inclusive inner bounds.
+    CHECK(!sample(200, 201) && !sample(104, 105));
+    CHECK(!sample(200, 201) && !sample(200, 205)); // Spread too large.
+    CHECK(!sample(200, 204) && sample(200, 204) && tracker.target() == 194);
+    CHECK(sample(205, 206) && tracker.target() == 194); // Below the retarget threshold.
+    CHECK(sample(206, 207) && tracker.target() == 198);
+    CHECK(!sample(50, 51) && !tracker.target()); // Reversal starts a new streak.
+    CHECK(sample(50, 51) && tracker.target() == 42);
+    CHECK(!sample(108, 109) && !tracker.target());
+    CHECK(!sample(1, 2) && sample(1, 2) && tracker.target() == 0);
+    CHECK(!sample(0, 2) && !tracker.target());
+    const auto top = std::numeric_limits<Key>::max();
+    CHECK(!sample(top - 1, top) && sample(top - 1, top) && tracker.target() == top - 15);
+    CHECK(!tracker.observe(100, 3, 101, 102) && !tracker.target());
+    if constexpr (sizeof(Key) == 16) {
+        const Key hi = Key{1} << 64;
+        CHECK(!sample(hi - 1, hi + 2) && sample(hi - 1, hi + 2) && tracker.target() == hi - 8);
+    }
+}
+
 int main() {
+    manual_window();
+    migrating_queue();
+    tracking_clock();
+    failed_restore_clock();
+    tracking_decisions<u64>();
+    tracking_decisions<u128>();
     displaced_residual<maker_lookup::by_id>();
     displaced_residual<maker_lookup::by_slot>();
     displaced_residual<maker_lookup::home_lane>();

@@ -293,11 +293,30 @@ A B+ tree can do so for the minimum because its separators store child maxima.
 Deleting the maximum requires updating the affected ancestor maxima.
 
 For a dense price, clearing its bit can empty a word. Clear each parent bit exactly
-when its child word becomes empty. The first nonempty word encountered contains
+when its child word becomes empty. In a fixed window, the first nonempty word encountered contains
 the successor or a branch leading to it. All its bits cover a consecutive interval
 that contained the old extremum, so every remaining price outside the interval
 is less competitive. If all words on the path become empty, the next price can
 only be in the lower sparse range for bids or the upper sparse range for asks.
+
+### Sliding price windows
+
+The window is part of the storage policy. Moving it preserves `S`, both best prices,
+all level IDs and every FIFO link. The routing interval is always the **current**
+interval. A pending target has no effect on eligibility or price priority.
+
+For a circular window, the physical start splits the bitmap into two ranges.
+Visit asks in ascending order from the start and wrap once. Visit bids in the
+reverse order. On deleting a known best, continue in that direction from the
+cleared bit. Once all dense bits on that side are gone, use the same sparse
+fallback as in the fixed case.
+
+The owner may take one manual step between commands. In adaptive mode each
+successful command updates the tracker once, after all trades and any residual
+placement, before a ready result callback. A rejected command leaves the clock
+and target untouched. A crossing step removes the incoming sparse entry first,
+clears the outgoing cell before reusing it, and moves at most one level each way.
+The [window rules](sliding-window.md) specify the sampling and stopping conditions.
 
 ### Equivalence of index configurations
 
@@ -323,7 +342,10 @@ integer widths, capacity `N`, and order count.
 Recovery requires an empty target, a compatible header, a matching entry count, canonical
 ordering, and all state invariants. The snapshot defines the FIFO order within a price
 level. Logical validation alone cannot detect external reordering within that level.
-An invalid snapshot leaves the target unchanged.
+An invalid snapshot leaves the target unchanged, including its window and sampling
+state. Restore builds at the destination's current lower bound with tracking paused.
+Success clears any sampling history. A recovered book can follow a different
+window trajectory while preserving every logical observation.
 
 The application atomically saves the snapshot and log position at the same command
 boundary. After recovery it replays only later committed commands. Given

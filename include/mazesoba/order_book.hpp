@@ -5,6 +5,7 @@
 #include <mazesoba/detail/order_blocks.hpp>
 #include <mazesoba/detail/price_index.hpp>
 #include <mazesoba/detail/ready.hpp>
+#include <mazesoba/detail/tracking.hpp>
 #include <mazesoba/types.hpp>
 
 #include <algorithm>
@@ -38,10 +39,15 @@ template <unsigned PricePrecision, unsigned QuantityPrecision,
           representation PriceRep = std::uint64_t, representation QuantityRep = std::uint64_t,
           bool UseHybrid = true, tree_kind Tree = tree_kind::bplus,
           id_index_kind IdIndex = id_index_kind::linear, tree_options Options = tree_options{},
-          maker_lookup Maker = maker_lookup::by_id, order_storage Storage = default_order_storage>
+          maker_lookup Maker = maker_lookup::by_id, order_storage Storage = default_order_storage,
+          window_mode Window = window_mode::fixed, tracking_options Tracking = tracking_options{}>
     requires(PricePrecision <= std::numeric_limits<PriceRep>::digits10 &&
              QuantityPrecision <= std::numeric_limits<QuantityRep>::digits10 &&
              (Tree == tree_kind::bplus || Tree == tree_kind::btree) &&
+             (Window == window_mode::fixed ||
+              (UseHybrid && (Window == window_mode::manual ||
+                             (Window == window_mode::adaptive && Tracking.sample_interval > 0 &&
+                              Tracking.confirmations > 0)))) &&
              (IdIndex == id_index_kind::linear || IdIndex == id_index_kind::grouped) &&
              (Storage == order_storage::flat || Storage == order_storage::shared_blocks ||
               Storage == order_storage::exclusive_blocks) &&
@@ -61,6 +67,8 @@ public:
     static constexpr tree_options node_policy = Options;
     static constexpr maker_lookup maker_policy = Maker;
     static constexpr order_storage storage_policy = Storage;
+    static constexpr window_mode window_policy = Window;
+    static constexpr tracking_options tracking_policy = Tracking;
     static constexpr std::size_t order_node_bytes = sizeof(QuantityRep) + 24;
 
     using typename types::apply_result;
@@ -71,6 +79,7 @@ public:
     using typename types::quantity;
     using typename types::snapshot;
     using typename types::trade;
+    using typename types::window_step;
 
     explicit order_book(config options,
                         std::pmr::memory_resource* resource = std::pmr::get_default_resource())
@@ -95,6 +104,33 @@ public:
 
     [[nodiscard]] std::optional<price> best_bid() const noexcept { return bid_.value(); }
     [[nodiscard]] std::optional<price> best_ask() const noexcept { return ask_.value(); }
+
+    [[nodiscard]] price window_start() const noexcept
+        requires UseHybrid
+    {
+        return {prices_.start()};
+    }
+    [[nodiscard]] index window_width() const noexcept
+        requires UseHybrid
+    {
+        return static_cast<index>(prices_.width());
+    }
+
+    [[nodiscard]] std::optional<price> window_target() const noexcept
+        requires(Window == window_mode::adaptive)
+    {
+        if (const auto target = tracker_.target()) {
+            return price{*target};
+        }
+        return std::nullopt;
+    }
+
+    // Manual maintenance is a single owner operation between commands.
+    [[nodiscard]] window_step step_toward(price target) noexcept
+        requires(Window == window_mode::manual)
+    {
+        return move_window(target.value);
+    }
 
     // Hint for already available commands. The ID may change owners before
     // apply, so only the initial probe address is computed here.
@@ -268,6 +304,9 @@ public:
             }
             previous = &order;
         }
+        if constexpr (Window == window_mode::adaptive) {
+            tracker_ = {};
+        }
         return snapshot_error::none;
     }
 
@@ -415,9 +454,9 @@ private:
             return {status::duplicate_id};
         }
         if (order.direction == side::buy) {
-            return execute<side::buy>(order, where, sink);
+            return complete(execute<side::buy>(order, where, sink));
         }
-        return execute<side::sell>(order, where, sink);
+        return complete(execute<side::sell>(order, where, sink));
     }
 
     apply_result apply_cancel(cancel_order cancel, std::uint64_t hash) noexcept {
@@ -435,7 +474,49 @@ private:
                 remove_level<side::sell>(level);
             }
         }
-        return {status::cancelled};
+        return complete({status::cancelled});
+    }
+
+    // All execution paths, including prepared hashes, finish a successful
+    // command here. A rejection must not advance the sample clock.
+    apply_result complete(apply_result result) noexcept {
+        if constexpr (Window == window_mode::adaptive) {
+            if (result.code == status::accepted || result.code == status::cancelled) {
+                if (tracker_.tick()) [[unlikely]] {
+                    track_quotes();
+                }
+            }
+        }
+        return result;
+    }
+
+    // Keep the countdown inline even when the compiler would outline
+    // complete() together with the much larger sampling and migration path.
+    [[gnu::noinline]] void track_quotes() noexcept
+        requires(Window == window_mode::adaptive)
+    {
+        if (tracker_.sample(prices_.start(), prices_.width(), bid_.limit.value, ask_.limit.value) &&
+            move_window(*tracker_.target()).reached) {
+            tracker_.stop();
+        }
+    }
+
+    template <side Side>
+    [[nodiscard]] bool cache_valid() const noexcept {
+        const auto& current = Side == side::buy ? bid_ : ask_;
+        return current.level == prices_.template best<Side>() &&
+               (current.level == none ? !current.limit.value
+                                      : current.limit == levels_[current.level].limit.get());
+    }
+
+    window_step move_window(PriceRep target) noexcept
+        requires(Window != window_mode::fixed)
+    {
+        assert(cache_valid<side::buy>() && cache_valid<side::sell>());
+        const auto moved = prices_.step_toward(
+            target, [this](index level) noexcept { return levels_[level].limit.get().value; });
+        assert(cache_valid<side::buy>() && cache_valid<side::sell>());
+        return {{moved.start}, moved.reached, moved.entered, moved.left, moved.error};
     }
 
     // A buy crosses at or above the ask. A sell crosses at or below the bid.
@@ -569,7 +650,11 @@ private:
     std::conditional_t<IdIndex == id_index_kind::linear, detail::id_index,
                        detail::grouped_id_index<>>
         ids_;
-    detail::price_index<PriceRep, UseHybrid, Tree, Options> prices_;
+    detail::price_index<PriceRep, UseHybrid, Tree, Options, Window != window_mode::fixed> prices_;
+    struct no_tracker {};
+    [[no_unique_address]] std::conditional_t<Window == window_mode::adaptive,
+                                             detail::window_tracker<PriceRep, Tracking>, no_tracker>
+        tracker_;
 };
 
 } // namespace mazesoba

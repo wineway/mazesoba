@@ -38,6 +38,29 @@ the audit. Theorem checking itself uses the Lean kernel. -/
 #print axioms Mazesoba.Storage.Bitmap.Image.stop_first
 #print axioms Mazesoba.Storage.Bitmap.Image.change_ok
 #print axioms Mazesoba.Storage.Index.pop_best
+#print axioms Mazesoba.Storage.Dense.image_ring
+#print axioms Mazesoba.Storage.Bitmap.pop_circular
+#print axioms Mazesoba.Storage.Sliding.nearest_travel
+#print axioms Mazesoba.Storage.Sliding.relocate_ok
+#print axioms Mazesoba.Storage.Sliding.catch_up
+#print axioms Mazesoba.Storage.Sliding.migration_refines
+#print axioms Mazesoba.Storage.Sliding.step_visit
+#print axioms Mazesoba.Storage.Sliding.edit_tree
+#print axioms Mazesoba.Storage.Sliding.pool_budget
+#print axioms Mazesoba.Storage.Sliding.fixed_store
+#print axioms Mazesoba.Storage.Sliding.step_refines
+#print axioms Mazesoba.Storage.Sliding.adaptive_store_refines
+#print axioms Mazesoba.Storage.Sliding.maintain_fits
+#print axioms Mazesoba.Storage.Sliding.maintenance_refines
+#print axioms Mazesoba.Storage.Sliding.Tracker.complete_eq
+#print axioms Mazesoba.Storage.Sliding.tracked_partition
+#print axioms Mazesoba.Storage.Sliding.tracked_refines
+#print axioms Mazesoba.Storage.Sliding.project_rep
+#print axioms Mazesoba.Storage.Sliding.reframe_step
+#print axioms Mazesoba.Storage.Sliding.manual_continue
+#print axioms Mazesoba.Storage.Sliding.rollback_tracked
+#print axioms Mazesoba.Storage.Sliding.migrate_tracked
+#print axioms Mazesoba.Storage.Sliding.tracked_restart
 #print axioms Mazesoba.Storage.concrete_ok
 #print axioms Mazesoba.Storage.exec_refines_step
 #print axioms Mazesoba.Storage.no_late_rejection
@@ -219,6 +242,46 @@ example {z : Index p w} {d : Side} {x : Row} (h : z.OK)
     (fit : p.width ≤ sentinel) (best : Rows.top d z.rows = some x) :
     ∃ out, z.remove x (some d) = some out ∧ out.OK ∧ out.rows = Rows.erase x.key z.rows ∧
       out.readAfter d x = some (Rows.top d out.rows) := Index.pop_best h fit best
+
+open Sliding in
+example {f : Frame} {i : Store p cfg.priceWidth} {a : Locations}
+    (r : Rep cfg b s) (hybrid : p.hybrid = true) (ok : i.OK b f a)
+    (cut : f.head < f.width) (fit : f.width ≤ sentinel) (goal : Nat) :
+    let g := Sliding.step f goal (liveKeys b)
+    ∃ out, i.edit b f g = some out ∧ out.OK b g (relocate f g a) ∧
+      Arena.used out.trees + 2 ≤ p.capacity cfg.priceWidth cfg.capacity ∧
+      (∀ side, (out.readRows b g side).bind List.head? = (b.lane side).cache ∧
+        out.orders b g side = some (s.side side)) :=
+  step_refines r hybrid ok cut fit goal
+
+open Sliding in
+example {f : Frame} {i : Store p cfg.priceWidth} {a : Locations}
+    (r : Rep cfg b s) (hybrid : p.hybrid = true) (ok : i.OK b f a)
+    (fit : f.fits (2^cfg.priceWidth.bits - 1)) :
+    ∃ out, i.project cfg.capacity b f a = some out ∧ Rep cfg out s ∧
+      out.orders = b.orders ∧ out.levels = b.levels ∧ out.ids = b.ids ∧
+      out.fields = b.fields ∧ ∀ d, (out.lane d).index.rows = (b.lane d).index.rows ∧
+        (out.lane d).cache = (b.lane d).cache ∧ (out.lane d).links = (b.lane d).links ∧
+        (out.lane d).items = (b.lane d).items := project_rep r hybrid ok fit
+
+open Sliding in
+example {opts : Settings} {z : Tracked p cfg.priceWidth} (r : Rep cfg z.book s)
+    (valid : z.OK cfg opts) (batch : Batch) (spans : List (List Command))
+    (fits : ∀ c ∈ spans.flatten, Fits cfg c) :
+    ∃ out, dispatchTracked cfg opts z (spans.flatMap (plan batch)) =
+        ⟨(run cfg s spans.flatten).2, some out⟩ ∧
+      Rep cfg out.book (run cfg s spans.flatten).1 ∧ out.OK cfg opts ∧
+      out.state opts = reference cfg opts s (z.state opts) spans.flatten := by
+  rw [tracked_partition]
+  exact tracked_refines r valid fits
+
+open Sliding in
+example {opts : Settings} {z : Tracked p cfg.priceWidth} (r : Rep cfg z.book s)
+    (valid : z.OK cfg opts) (snap : Snapshot)
+    (failed : (Mazesoba.restore cfg s snap).1 ≠ .none) :
+    ∃ next, restoreTracked cfg opts z snap = some ((Mazesoba.restore cfg s snap).1, next) ∧
+      Rep cfg next.book s ∧ next.OK cfg opts ∧ next.frame = z.frame ∧ next.tracker = z.tracker :=
+  rollback_tracked r valid snap failed
 
 example {key : Nat} (r : Rep cfg b s) (room : s.size < cfg.capacity)
     (fits : key < 2^cfg.priceWidth.bits) (d : Side) :
@@ -414,6 +477,111 @@ run_cmd do
     ``Mazesoba.Storage.Dense.Tracks.add, ``Mazesoba.Storage.Dense.Tracks.remove,
     ``Mazesoba.Storage.dense_safe, ``Mazesoba.Storage.dense_sub,
     ``Mazesoba.Storage.Dense.insert_bit, ``Mazesoba.Storage.Dense.erase_bit,
+    ``Mazesoba.Storage.Dense.cell_safe,
+    ``Mazesoba.Storage.Dense.turn_lt,
+    ``Mazesoba.Storage.Dense.overlap_right,
+    ``Mazesoba.Storage.Dense.overlap_left,
+    ``Mazesoba.Storage.Dense.reuse_right,
+    ``Mazesoba.Storage.Dense.reuse_left,
+    ``Mazesoba.Storage.Bitmap.around_mem,
+    ``Mazesoba.Storage.Bitmap.around_order,
+    ``Mazesoba.Storage.Bitmap.pop_circular,
+    ``Mazesoba.Storage.Dense.decode_ring,
+    ``Mazesoba.Storage.Dense.ring_order,
+    ``Mazesoba.Storage.Dense.ring_visit,
+    ``Mazesoba.Storage.Dense.image_ring,
+    ``Mazesoba.Storage.Dense.ring_pop,
+    ``Mazesoba.Storage.Sliding.travel_spec,
+    ``Mazesoba.Storage.Sliding.endpoints,
+    ``Mazesoba.Storage.Sliding.progress,
+    ``Mazesoba.Storage.Sliding.step_fits,
+    ``Mazesoba.Storage.Sliding.transfer_right,
+    ``Mazesoba.Storage.Sliding.transfer_left,
+    ``Mazesoba.Storage.Sliding.relocate_ok,
+    ``Mazesoba.Storage.Sliding.unchanged,
+    ``Mazesoba.Storage.Sliding.one_each,
+    ``Mazesoba.Storage.Sliding.potential_bound,
+    ``Mazesoba.Storage.Sliding.decrease,
+    ``Mazesoba.Storage.Sliding.catch_up,
+    ``Mazesoba.Storage.Sliding.parts,
+    ``Mazesoba.Storage.Sliding.dense_location,
+    ``Mazesoba.Storage.Sliding.read_ok,
+    ``Mazesoba.Storage.Sliding.migration_preserves_rows,
+    ``Mazesoba.Storage.Sliding.unique_keys,
+    ``Mazesoba.Storage.Sliding.joint_sorted,
+    ``Mazesoba.Storage.Sliding.nearest_eq,
+    ``Mazesoba.Storage.Sliding.extrema_cover,
+    ``Mazesoba.Storage.Sliding.nearest_travel,
+    ``Mazesoba.Storage.Sliding.cell_exclusive,
+    ``Mazesoba.Storage.Sliding.migration_refines,
+    ``Mazesoba.Storage.Sliding.same_slot,
+    ``Mazesoba.Storage.Sliding.split_edges,
+    ``Mazesoba.Storage.Sliding.edit_cells,
+    ``Mazesoba.Storage.Sliding.edit_mask,
+    ``Mazesoba.Storage.Sliding.visit_cells,
+    ``Mazesoba.Storage.Sliding.step_visit,
+    ``Mazesoba.Storage.Sliding.step_separation,
+    ``Mazesoba.Storage.Sliding.band_change,
+    ``Mazesoba.Storage.Sliding.near_edge,
+    ``Mazesoba.Storage.Sliding.edit_tree,
+    ``Mazesoba.Storage.Sliding.entry_balance,
+    ``Mazesoba.Storage.Sliding.pool_budget,
+    ``Mazesoba.Storage.Sliding.rows_sub,
+    ``Mazesoba.Storage.Sliding.level_id,
+    ``Mazesoba.Storage.Sliding.edit_bands,
+    ``Mazesoba.Storage.Sliding.edit_store,
+    ``Mazesoba.Storage.Sliding.read_store,
+    ``Mazesoba.Storage.Sliding.store_refines,
+    ``Mazesoba.Storage.Sliding.store_entries,
+    ``Mazesoba.Storage.Sliding.store_budget,
+    ``Mazesoba.Storage.Sliding.step_refines,
+    ``Mazesoba.Storage.Sliding.adaptive_store_refines,
+    ``Mazesoba.Storage.Sliding.fixed_bands,
+    ``Mazesoba.Storage.Sliding.fixed_store,
+    ``Mazesoba.Storage.Sliding.midpoint_safe,
+    ``Mazesoba.Storage.Sliding.center_safe,
+    ``Mazesoba.Storage.Sliding.sample_safe,
+    ``Mazesoba.Storage.Sliding.observe_safe,
+    ``Mazesoba.Storage.Sliding.one_step,
+    ``Mazesoba.Storage.Sliding.maintain_fits,
+    ``Mazesoba.Storage.Sliding.pause,
+    ``Mazesoba.Storage.Sliding.rejected,
+    ``Mazesoba.Storage.Sliding.idle,
+    ``Mazesoba.Storage.Sliding.countdown,
+    ``Mazesoba.Storage.Sliding.zero_width,
+    ``Mazesoba.Storage.Sliding.maintenance_refines,
+    ``Mazesoba.Storage.Sliding.Tracker.start_ok,
+    ``Mazesoba.Storage.Sliding.Tracker.update_ok,
+    ``Mazesoba.Storage.Sliding.Tracker.sample_eq,
+    ``Mazesoba.Storage.Sliding.Tracker.tick_ok,
+    ``Mazesoba.Storage.Sliding.Tracker.decode_ticks,
+    ``Mazesoba.Storage.Sliding.Tracker.tick_eq,
+    ``Mazesoba.Storage.Sliding.Tracker.complete_eq,
+    ``Mazesoba.Storage.Sliding.atFrame_ok,
+    ``Mazesoba.Storage.Sliding.encode_ok,
+    ``Mazesoba.Storage.Sliding.project_index,
+    ``Mazesoba.Storage.Sliding.project_lane,
+    ``Mazesoba.Storage.Sliding.resize_ok,
+    ``Mazesoba.Storage.Sliding.project_rep,
+    ``Mazesoba.Storage.Sliding.physical_slots,
+    ``Mazesoba.Storage.Sliding.physical_bands,
+    ``Mazesoba.Storage.Sliding.physical_ok,
+    ``Mazesoba.Storage.Sliding.reframe_same,
+    ``Mazesoba.Storage.Sliding.reframe_step,
+    ``Mazesoba.Storage.Sliding.begin_ok,
+    ``Mazesoba.Storage.Sliding.reframe_maintain,
+    ``Mazesoba.Storage.Sliding.invalid_target,
+    ``Mazesoba.Storage.Sliding.manual_refines,
+    ``Mazesoba.Storage.Sliding.manual_continue,
+    ``Mazesoba.Storage.Sliding.restore_tracked,
+    ``Mazesoba.Storage.Sliding.rollback_tracked,
+    ``Mazesoba.Storage.Sliding.migrate_tracked,
+    ``Mazesoba.Storage.Sliding.tracked_restart,
+    ``Mazesoba.Storage.Sliding.prices_step,
+    ``Mazesoba.Storage.Sliding.completed_eq,
+    ``Mazesoba.Storage.Sliding.tracked_direct,
+    ``Mazesoba.Storage.Sliding.tracked_partition,
+    ``Mazesoba.Storage.Sliding.tracked_refines,
     ``Mazesoba.Storage.Index.tree_only, ``Mazesoba.Storage.Index.read_best,
     ``Mazesoba.Storage.Index.visit_ok, ``Mazesoba.Storage.Index.put_ok,
     ``Mazesoba.Storage.Index.remove_ok, ``Mazesoba.Storage.Index.pop_best,

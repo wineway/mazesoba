@@ -16,6 +16,7 @@ ROOT = LEAN.parent
 ORACLE = LEAN / ".lake/build/bin/oracle"
 DRIVERS = ("exhaustive", "differential", "lean_replay")
 STORAGE = LEAN / ".lake/build/bin/storageCheck"
+WINDOW = LEAN / ".lake/build/bin/windowCheck"
 WIDTHS = set(product(("64", "128"), repeat=2))
 
 
@@ -278,6 +279,72 @@ def compare_storage(binaries, directory):
     print(f"storage matched {len(rows):,} records including {len(counts)} case headers", flush=True)
 
 
+def compare_windows(binaries, directory):
+    """Check movements, physical heads, row order and adaptive decisions independently."""
+    path = directory / "windows.txt"
+    run(binaries / "mazesoba_lean_window", "--lean-trace", path)
+    rows = path.read_text(encoding="ascii").splitlines()
+    counts = Counter()
+    headers = {}
+    header = None
+    for i, row in enumerate(rows):
+        kind, *args = row.split()
+        if kind in ("W", "A"):
+            header = tuple([kind, *args[:2]] if kind == "W" else [kind, *args])
+            if header in headers:
+                raise ValueError(f"duplicate window case {row}")
+            headers[header] = i
+        elif header is None or kind != ("M" if header[0] == "W" else "C"):
+            raise ValueError(f"invalid window record {row}")
+        else:
+            counts[header] += 1
+    widths = (0, 1, 2, 8, 63, 64, 65, 201, 4095, 4096, 4097, 8192)
+    expected = {("W", bits, str(w)): 128 for bits, w in product(("64", "128"), widths)}
+    for bits, interval, streak in [(64, 64, 3), (128, 64, 3), (64, 2, 2), (128, 1, 1)]:
+        for width in (0, 3, 4, 65, 4097):
+            expected["A", str(bits), str(width), "100", str(interval), str(streak)] = 2040
+    if counts != expected:
+        raise ValueError(f"incomplete window traces {counts}")
+    commands = [row for row in rows if row.startswith("C ")]
+    results = Counter(row.partition(" R ")[2].split()[0] for row in commands)
+    fills = Counter(row.count(" T ") for row in commands)
+    if results != {"0": 33160, "1": 4600, "3": 40, "5": 40, "6": 2920, "7": 40} or \
+            fills != {0: 12880, 1: 27840, 8: 40, 9: 40}:
+        raise ValueError(f"window command coverage changed {results}, {fills}")
+    check = subprocess.run([WINDOW, path], text=True, capture_output=True)
+    if check.returncode or check.stdout.strip() != f"{path}: {len(rows)} window records matched":
+        saved = ROOT / "build/lean-windows.txt"
+        saved.write_bytes(path.read_bytes())
+        raise RuntimeError(f"replay with {WINDOW} {saved}\n{check.stderr}")
+
+    def corrupt(end, field, error, replacement=None):
+        start = max(i for i in headers.values() if i < end)
+        values = rows[end].split()
+        values[field] = str(int(values[field]) + 1) if replacement is None else replacement
+        bad = directory / "corrupt-window.txt"
+        bad.write_text("\n".join([*rows[start:end], " ".join(values)]) + "\n", encoding="ascii")
+        check = subprocess.run([WINDOW, bad], text=True, capture_output=True)
+        if not check.returncode or f":{end - start + 1} window {error} mismatch" not in check.stderr:
+            raise RuntimeError(f"window control failed at {end + 1}, field {field}\n{check.stderr}")
+
+    corrupt(headers["W", "128", "8"] + 1, 3, "movement")
+    corrupt(headers["W", "64", "8"] + 1, 5, "crossing")
+    corrupt(headers["W", "128", "4097"] + 1, 10, "order")
+    first = headers["A", "64", "65", "100", "64", "3"] + 1
+    corrupt(first, 1, "tracking")
+    values = rows[first].split()
+    # Status, best bid, FIFO quantity, ID lookup.
+    for token, offset in [("R", 1), ("B", 2), ("B", 7), ("F", 5)]:
+        corrupt(first, values.index(token) + offset, "observation")
+    sweep = next(i for i, row in enumerate(rows) if row.count(" T ") == 9)
+    corrupt(sweep, rows[sweep].split().index("T") + 1, "observation")
+    # A pending target of zero must remain distinguishable from no target.
+    end = next(i for i, row in enumerate(rows) if row.startswith("C ") and row.split()[2] == "0")
+    corrupt(end, 2, "tracking", "-")
+    print(f"window matched {len(rows):,} records including {len(counts)} case headers"
+          " and rejected 10 negative controls", flush=True)
+
+
 def random_cases(path):
     """Split only at a V1 reset. A stream and all its dependencies stay in order."""
     cases = []
@@ -326,6 +393,7 @@ def compare(binaries):
     with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="lean-check-") as temporary:
         directory = Path(temporary)
         compare_storage(binaries, directory)
+        compare_windows(binaries, directory)
         for driver in DRIVERS:
             path = directory / f"{driver}.txt"
             export(binaries / f"mazesoba_{driver}", path)
@@ -348,7 +416,8 @@ def main():
     if args.bin_dir is None:
         run("cmake", "--preset", "release")
         run("cmake", "--build", "--preset", "release", "--target",
-            *(f"mazesoba_{name}" for name in DRIVERS), "mazesoba_lean_storage")
+            *(f"mazesoba_{name}" for name in DRIVERS), "mazesoba_lean_storage",
+            "mazesoba_lean_window")
     compare(args.bin_dir or ROOT / "build/release/tests")
 
 

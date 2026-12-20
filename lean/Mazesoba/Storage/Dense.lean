@@ -103,4 +103,63 @@ theorem erase_bit (h : OK p w xs) (live : x ∈ xs) :
     (ys := (x :: List.erase xs x).map (bit p)) (fun _ => perm.mem_iff)]
   exact Bitmap.alter_ok false free
 
+/-! The same one-subtraction arithmetic as a probing ring works for
+arbitrary nonzero widths. The lower guard is discharged before narrowing. -/
+
+def cell (p : Policy) (head : Nat) (x : Row) :=
+  Ring.pos p.width head (bit p x)
+
+theorem cell_safe {head : Nat} (fit : p.width ≤ sentinel) (cut : head < p.width)
+    (inside : p.zone x.key = .dense) :
+    head + bit p x < 2^64 ∧ cell p head x < p.width ∧
+      p.start + Ring.rank p.width head (cell p head x) = x.key := by
+  obtain ⟨_, lo, bound⟩ := dense_iff.mp inside
+  have small : bit p x < p.width := bound
+  refine ⟨?_, Ring.pos_lt cut small, ?_⟩
+  · unfold sentinel at fit
+    omega
+  · rw [cell, Ring.rank_pos cut small, bit, Nat.add_sub_of_le lo]
+
+def turn (right : Bool) (width head distance : Nat) :=
+  if distance > width then 0
+  else Ring.pos width head (if right then distance else width - distance)
+
+variable {width head lo key dist : Nat}
+
+theorem turn_lt (cut : head < width) (right : Bool) (distance : Nat) :
+    turn right width head distance < width := by
+  unfold turn Ring.pos
+  split <;> repeat' split
+  all_goals omega
+
+theorem overlap_right (cut : head < width) (old : key < lo + width)
+    (stay : lo + dist ≤ key) :
+    Ring.pos width (turn true width head dist) (key - (lo + dist)) =
+      Ring.pos width head (key - lo) := by
+  simp only [turn, if_true, Ring.pos, if_neg (show ¬dist > width by omega)]
+  split <;> repeat' split
+  all_goals omega
+
+theorem overlap_left (cut : head < width) (old : lo ≤ key)
+    (stay : key + dist < lo + width) (safe : dist ≤ lo) :
+    Ring.pos width (turn false width head dist) (key - (lo - dist)) =
+      Ring.pos width head (key - lo) := by
+  simp only [turn, Bool.false_eq_true, if_false, Ring.pos, if_neg (show ¬dist > width by omega)]
+  split <;> repeat' split
+  all_goals omega
+
+theorem reuse_right (cut : head < width) (moving : 0 < dist) (small : dist ≤ width) :
+    Ring.pos width (turn true width head dist) (width - 1) =
+      Ring.pos width head (dist - 1) := by
+  simp only [turn, if_true, Ring.pos, if_neg (Nat.not_lt.mpr small)]
+  split <;> repeat' split
+  all_goals omega
+
+theorem reuse_left (cut : head < width) (small : dist ≤ width) :
+    Ring.pos width (turn false width head dist) 0 =
+      Ring.pos width head (width - dist) := by
+  simp only [turn, Bool.false_eq_true, if_false, Ring.pos, if_neg (Nat.not_lt.mpr small)]
+  split <;> repeat' split
+  all_goals omega
+
 end Mazesoba.Storage.Dense

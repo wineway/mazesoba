@@ -38,6 +38,25 @@ enum class side : std::uint8_t { buy, sell };
 
 enum class tree_kind : std::uint8_t { bplus, btree };
 
+enum class window_mode : std::uint8_t { fixed, manual, adaptive };
+
+struct tracking_options {
+    std::uint32_t sample_interval{64};
+    std::uint32_t confirmations{3};
+};
+
+enum class window_error : std::uint8_t { none, invalid_target };
+
+template <class Price>
+struct window_step_result {
+    Price start;
+    bool reached;
+    std::uint8_t entered{};
+    std::uint8_t left{};
+    window_error error{};
+    bool operator==(const window_step_result&) const = default;
+};
+
 enum class id_index_kind : std::uint8_t { linear, grouped };
 
 enum class maker_lookup : std::uint8_t { by_id, by_slot, home_lane, bucket };
@@ -111,6 +130,7 @@ struct book_types {
     using quantity_rep = QuantityRep;
     using price = detail::integer<detail::price_tag<PricePrecision>, PriceRep>;
     using quantity = detail::integer<detail::quantity_tag<QuantityPrecision>, QuantityRep>;
+    using window_step = window_step_result<price>;
 
     struct config {
         std::size_t max_orders;

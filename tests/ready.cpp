@@ -89,6 +89,53 @@ void check() {
     compare<hash_mode::simd, prefetch_schedule::block, Book>(input);
     compare<hash_mode::simd, prefetch_schedule::staggered, Book>(input);
 }
+
+template <hash_mode Mode, prefetch_schedule Schedule, class Book>
+void sliding() {
+    using order = typename Book::limit_order;
+    using result = typename Book::apply_result;
+    using trade = typename Book::trade;
+    using event = std::variant<result, trade>;
+    Book direct({9, {300}, 17});
+    Book batched({9, {300}, 17});
+    reference::model<Book> model(9);
+    auto input = commands<Book>();
+    input.insert(input.begin(),
+                 {order{{80}, buy, {12}, {1}}, order{{81}, sell, {13}, {1}},
+                  order{{82}, buy, {11}, {1}}, cancel_order{{89}}, order{{83}, sell, {14}, {1}},
+                  cancel_order{{82}}, order{{84}, buy, {11}, {1}}, cancel_order{{84}},
+                  order{{85}, buy, {14}, {3}}});
+    std::span<const typename Book::command> rest(input);
+    unsigned moves = 0;
+    for (unsigned length = 8; !rest.empty(); length = (length + 7) % 37) {
+        const auto part = rest.first(std::min<std::size_t>(length, rest.size()));
+        std::vector<event> expected;
+        for (const auto& cmd : part) {
+            const auto [out, trades] =
+                std::visit([&](auto item) { return model.apply(item); }, cmd);
+            const auto before = direct.window_start();
+            std::size_t i = 0;
+            const auto actual = direct.apply(cmd, [&](const trade& fill) noexcept {
+                CHECK(i < trades.size() && trades[i++] == fill);
+                expected.emplace_back(fill);
+            });
+            CHECK(i == trades.size() && actual == out);
+            CHECK(direct.capture().orders == model.orders());
+            moves += before != direct.window_start();
+            expected.emplace_back(out);
+        }
+        std::size_t i = 0;
+        const auto consume = [&](const auto& item) noexcept {
+            CHECK(i < expected.size() && expected[i++] == event{item});
+        };
+        batched.template apply_ready<Mode, Schedule>(part, consume, consume);
+        CHECK(i == expected.size() && batched.capture() == direct.capture());
+        CHECK(batched.window_start() == direct.window_start());
+        CHECK(batched.window_target() == direct.window_target());
+        rest = rest.subspan(part.size());
+    }
+    CHECK(moves > 10);
+}
 } // namespace
 
 int main() {
@@ -100,4 +147,12 @@ int main() {
     check<order_book<2, 3, uint128_t, u64, false>>();
     check<order_book<2, 3, uint128_t, uint128_t, true, tree_kind::bplus, id_index_kind::grouped,
                      options, maker_lookup::home_lane>>();
+    using adaptive =
+        order_book<2, 3, uint128_t, u64, true, tree_kind::bplus, id_index_kind::grouped, options,
+                   maker_lookup::bucket, default_order_storage, window_mode::adaptive,
+                   tracking_options{2, 2}>;
+    sliding<hash_mode::scalar, prefetch_schedule::block, adaptive>();
+    sliding<hash_mode::scalar, prefetch_schedule::staggered, adaptive>();
+    sliding<hash_mode::simd, prefetch_schedule::block, adaptive>();
+    sliding<hash_mode::simd, prefetch_schedule::staggered, adaptive>();
 }

@@ -172,4 +172,166 @@ theorem paired (a b : Index p w) : Arena.used (a.trees ++ b.trees) = a.nodes + b
   cases h : p.hybrid <;> simp [nodes, trees, Arena.used, h, Nat.add_assoc]
 
 end Index
+
+namespace Bitmap
+
+/-- Split an ordered physical walk at the slot for the lowest price.
+The two half-open spans exchange places when visiting bids. -/
+def around (d : Side) (head : Nat) (raw : List Nat) :=
+  let left := raw.filter (· < head)
+  let right := raw.filter (head ≤ ·)
+  if d = .buy then left ++ right else right ++ left
+
+theorem around_mem (d : Side) (h i : Nat) (raw : List Nat) :
+    i ∈ around d h raw ↔ i ∈ raw := by
+  by_cases lt : i < h
+  · cases d <;> simp [around, lt, Nat.not_le.mpr lt]
+  · cases d <;> simp [around, lt, Nat.le_of_not_gt lt]
+
+theorem around_order {d : Side} {head width : Nat} {raw : List Nat}
+    (cut : head < width) (bounded : ∀ i ∈ raw, i < width) (sorted : raw.Pairwise (stronger d)) :
+    (around d head raw).Pairwise fun a b =>
+      stronger d (Ring.rank width head a) (Ring.rank width head b) := by
+  have first : (raw.filter (· < head)).Pairwise fun a b =>
+      stronger d (Ring.rank width head a) (Ring.rank width head b) := by
+    apply List.pairwise_filter.mpr
+    apply sorted.imp
+    intro a b s ha hb
+    cases d <;> simp [stronger, ahead, Ring.rank, Nat.not_le.mpr ha, Nat.not_le.mpr hb] at s ⊢ <;>
+      omega
+  have last : (raw.filter (head ≤ ·)).Pairwise fun a b =>
+      stronger d (Ring.rank width head a) (Ring.rank width head b) := by
+    apply List.pairwise_filter.mpr
+    apply sorted.imp
+    intro a b s ha hb
+    cases d <;> simp [stronger, ahead, Ring.rank, ha, hb] at s ⊢ <;> omega
+  cases d <;> simp only [around, if_true, reduceCtorEq, if_false]
+  · refine List.pairwise_append.mpr ⟨first, last, ?_⟩
+    intro i hi j hj
+    have a : i < head := by simpa using (List.mem_filter.mp hi).2
+    have b : head ≤ j := by simpa using (List.mem_filter.mp hj).2
+    have := bounded j (List.mem_filter.mp hj).1
+    simp [stronger, ahead, Ring.rank, Nat.not_le.mpr a, b]
+    omega
+  · refine List.pairwise_append.mpr ⟨last, first, ?_⟩
+    intro i hi j hj
+    have a : head ≤ i := by simpa using (List.mem_filter.mp hi).2
+    have := bounded i (List.mem_filter.mp hi).1
+    have b : j < head := by simpa using (List.mem_filter.mp hj).2
+    simp [stronger, ahead, Ring.rank, a, Nat.not_le.mpr b]
+    omega
+
+/-- Once the current best bit has been cleared, scanning away from it
+and wrapping once visits exactly the remaining prices, in order. The
+removed bit is absent, so the same cut works in either direction. -/
+theorem pop_circular {d : Side} {head width bit : Nat} {raw rest : List Nat}
+    (cut : head < width) (bounded : ∀ i ∈ raw, i < width) (sorted : raw.Pairwise (stronger d))
+    (best : around d head raw = bit :: rest) :
+    around d bit (raw.filter (· != bit)) = rest := by
+  have mem : ∀ i, i ∈ raw ↔ i = bit ∨ i ∈ rest := by
+    intro i
+    rw [← around_mem d head, best, List.mem_cons]
+  have small := bounded bit ((mem bit).mpr (.inl rfl))
+  have ordered := around_order cut bounded sorted
+  rw [best] at ordered
+  obtain ⟨first, later⟩ := List.pairwise_cons.mp ordered
+  have kept : ∀ i ∈ raw.filter (· != bit), i < width :=
+    fun i hi => bounded i (List.mem_filter.mp hi).1
+  apply ordered_ext _ (around_order small kept (sorted.sublist List.filter_sublist))
+  · apply later.imp_of_mem
+    intro i j hi hj lt
+    have left := first i hi
+    have right := first j hj
+    have h₁ := bounded i ((mem i).mpr (.inr hi))
+    have h₂ := bounded j ((mem j).mpr (.inr hj))
+    cases d <;> simp [stronger, ahead, Ring.rank] at left right lt ⊢ <;>
+      split at left <;> repeat' split at left
+    all_goals repeat' split at right
+    all_goals repeat' split at lt
+    all_goals repeat' split
+    all_goals omega
+  · intro i
+    by_cases eq : i = bit
+    · have absent : bit ∉ rest := fun h => (first _ h).2 rfl
+      simp [around_mem, eq, absent]
+    simp [around_mem, mem, eq]
+  · intro i j ij ji
+    cases d <;> simp [stronger, ahead] at ij ji <;> omega
+
+end Bitmap
+
+namespace Dense
+
+/-- Project the physical bitmap in two spans. Inverting the slot gives
+the key whose level ID must be read from the shared array. -/
+def decodeRing (p : Policy) (head : Nat) (d : Side) (xs : Rows) (raw : List Nat) :=
+  (Bitmap.around d head raw).mapM (fun i => Rows.find (p.start + Ring.rank p.width head i) xs)
+
+variable {p : Policy} {head : Nat} {w : Width} {xs : Rows} {raw : List Nat}
+
+theorem ring_order (ok : OK p w xs) (cut : head < p.width) (d : Side)
+    (order : raw.Pairwise (Bitmap.stronger d))
+    (marks : ∀ i, i ∈ raw ↔ i ∈ xs.map (cell p head)) :
+    Bitmap.around d head raw = (Rows.visit d xs).map (cell p head) := by
+  have bound : ∀ i ∈ raw, i < p.width := by
+    intro i hi
+    obtain ⟨x, hx, rfl⟩ := List.mem_map.mp ((marks i).mp hi)
+    exact Ring.pos_lt cut (ok.offset hx).2
+  apply ordered_ext _ (Bitmap.around_order cut bound order)
+  · apply List.pairwise_map.mpr
+    apply (Rows.visit_strict ok.sorted d).imp_of_mem
+    intro a b ha hb ord
+    have ea := ok.offset (Rows.visit_mem.mp ha)
+    have eb := ok.offset (Rows.visit_mem.mp hb)
+    rw [cell, cell, Ring.rank_pos cut ea.2, Ring.rank_pos cut eb.2]
+    cases d <;> simp [Bitmap.stronger, ahead] at ord ⊢ <;> omega
+  · intro i
+    simp only [Bitmap.around_mem, marks, List.mem_map, Rows.visit_mem]
+  · intro a b ab ba
+    cases d <;> simp [Bitmap.stronger, ahead] at ab ba <;> omega
+
+theorem decode_ring (ok : OK p w xs) (cut : head < p.width) (d : Side)
+    (order : raw.Pairwise (Bitmap.stronger d))
+    (marks : ∀ i, i ∈ raw ↔ i ∈ xs.map (cell p head)) :
+    decodeRing p head d xs raw = some (Rows.visit d xs) := by
+  have same := ring_order ok cut d order marks
+  rw [decodeRing, same]
+  apply map_fetch (key := cell p head)
+  intro x hx
+  have live := Rows.visit_mem.mp hx
+  rw [cell, Ring.rank_pos cut (ok.offset live).2, (ok.offset live).1]
+  exact (Rows.find_key_iff ok.sorted).mpr ⟨live, rfl⟩
+
+def ringVisit (p : Policy) (head : Nat) (d : Side) (xs : Rows) :=
+  decodeRing p head d xs (Bitmap.visit d (Bitmap.marked (xs.map (cell p head)))
+    (Bitmap.depth p.width) 0)
+
+theorem ring_visit (ok : OK p w xs) (cut : head < p.width) (fit : p.width ≤ sentinel)
+    (d : Side) : ringVisit p head d xs = some (Rows.visit d xs) := by
+  apply decode_ring ok cut d (Bitmap.visit_sorted ..)
+  intro i
+  rw [Bitmap.visit_mem]
+  apply and_iff_left_of_imp
+  intro hi
+  obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hi
+  exact Bitmap.top_group (Ring.pos_lt cut (ok.offset hx).2) fit
+
+theorem image_ring {image : Bitmap.Image}
+    (valid : image.Valid (Bitmap.depth p.width) (Bitmap.marked (xs.map (cell p head))))
+    (ok : OK p w xs) (cut : head < p.width) (fit : p.width ≤ sentinel) (d : Side) :
+    decodeRing p head d xs (image.visit d (Bitmap.depth p.width) 0) =
+      some (Rows.visit d xs) := by
+  rw [Bitmap.Image.visit_ok valid d]
+  · exact ring_visit ok cut fit d
+  intro i hi
+  obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hi
+  exact Ring.pos_lt cut (ok.offset hx).2
+
+theorem ring_pop (ok : OK p w xs) (cut : head < p.width) (fit : p.width ≤ sentinel)
+    (d : Side) (q : Nat) :
+    (ringVisit p head d (Rows.erase q xs)).bind List.head? = Rows.top d (Rows.erase q xs) := by
+  rw [ring_visit (ok.erase q) cut fit, Rows.top_visit]
+  rfl
+
+end Dense
 end Mazesoba.Storage

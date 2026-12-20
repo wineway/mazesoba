@@ -139,10 +139,72 @@ void test_trees() {
     run<P, Q, tree_kind::btree, id_index_kind::grouped, true>();
 }
 
+void sliding_allocations() {
+    using u64 = std::uint64_t;
+    using manual = test::book<false, u64, u64, true, tree_kind::bplus, id_index_kind::linear, 2, 3,
+                              default_order_storage, window_mode::manual>;
+    using adaptive =
+        test::book<false, u64, u64, true, tree_kind::bplus, id_index_kind::linear, 2, 3,
+                   default_order_storage, window_mode::adaptive, tracking_options{1, 1}>;
+    using order = manual::limit_order;
+    guarded_resource resource;
+    std::size_t bytes;
+    {
+        manual book({1'000'000, {}, 8192}, &resource);
+        const auto usage = book.memory();
+        bytes = usage.total();
+        CHECK(usage.dense_index == 34'864 && usage.sparse_index == 26'954'240);
+        CHECK(bytes == resource.bytes);
+        resource.locked = true;
+        for (u64 i = 1; i <= book.capacity(); ++i) {
+            CHECK(book.apply(order{{i}, side::sell, {100'000 + i}, {1}}).code == status::accepted);
+        }
+        for (auto goal : {100'001U, 110'000U, 0U}) {
+            for (u64 steps = 0;; ++steps) {
+                CHECK(steps <= 2 * book.capacity());
+                const auto result = book.step_toward({goal});
+                CHECK(result.left <= 1 && result.entered <= 1);
+                if (result.reached) {
+                    break;
+                }
+            }
+        }
+        CHECK(book.memory().total() == bytes && book.size() == book.capacity());
+        CHECK(book.apply(order{{0}, side::buy, {1'100'000}, {book.size()}}).filled.value ==
+              book.capacity());
+        CHECK(book.empty());
+        resource.locked = false;
+    }
+    CHECK(resource.bytes == 0);
+    {
+        adaptive book({1'000'000, {}, 8192}, &resource);
+        CHECK(book.memory().total() == bytes && resource.bytes == bytes);
+        resource.locked = true;
+        std::array<order, 2> state{order{{1}, side::buy, {50'000}, {1}},
+                                   order{{2}, side::sell, {50'001}, {200}}};
+        auto header = book.metadata();
+        header.order_count = 2;
+        CHECK(book.restore(header, state) == snapshot_error::none);
+        CHECK(book.window_start().value == 0);
+        std::array<adaptive::command, 32> batch;
+        batch.fill(order{{3}, side::buy, {50'001}, {1}});
+        book.apply_ready(batch, [](const auto& out) noexcept { CHECK(out.filled.value == 1); });
+        CHECK(book.window_start().value == 50'000 - 4096);
+        CHECK(book.apply(cancel_order{{1}}).code == status::cancelled);
+        CHECK(book.apply(cancel_order{{2}}).code == status::cancelled);
+        state.back().id = {1};
+        CHECK(book.restore(header, state) == snapshot_error::duplicate_id);
+        CHECK(book.empty() && book.window_start().value == 50'000 - 4096);
+        resource.locked = false;
+    }
+    CHECK(resource.bytes == 0);
+}
+
 int main() {
     using u64 = std::uint64_t;
     using u128 = uint128_t;
     auto* old = std::pmr::set_default_resource(std::pmr::null_memory_resource());
+    sliding_allocations();
     largest_order_array<u64>();
     largest_order_array<u128>();
     test_trees<u64, u64>();

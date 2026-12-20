@@ -8,7 +8,9 @@ namespace test {
 // Exercise both encodings of a grouped maker's location.
 template <bool Tuned, class P, class Q, bool Hybrid, mazesoba::tree_kind Tree,
           mazesoba::id_index_kind Ids, unsigned PricePrecision = 2, unsigned QuantityPrecision = 3,
-          mazesoba::order_storage Storage = mazesoba::default_order_storage>
+          mazesoba::order_storage Storage = mazesoba::default_order_storage,
+          mazesoba::window_mode Window = mazesoba::window_mode::fixed,
+          mazesoba::tracking_options Tracking = mazesoba::tracking_options{}>
 using book = mazesoba::order_book<PricePrecision, QuantityPrecision, P, Q, Hybrid, Tree, Ids,
                                   mazesoba::tree_options{.simd_search = Tuned,
                                                          .masked_shifts = Tuned && sizeof(P) == 8,
@@ -18,6 +20,6 @@ using book = mazesoba::order_book<PricePrecision, QuantityPrecision, P, Q, Hybri
                                       : (Tree == mazesoba::tree_kind::bplus
                                              ? mazesoba::maker_lookup::bucket
                                              : mazesoba::maker_lookup::home_lane),
-                                  Storage>;
+                                  Storage, Window, Tracking>;
 
 } // namespace test

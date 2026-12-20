@@ -27,18 +27,28 @@ struct domain {
         return total;
     }
 
-    template <bool Hybrid, tree_kind Tree, id_index_kind IdIndex, bool Tuned>
+    template <bool Hybrid, tree_kind Tree, id_index_kind IdIndex, bool Tuned,
+              window_mode Window = window_mode::fixed>
     static void check_step(std::span<const order> state, const command& cmd,
                            test::lean_trace* trace = nullptr) {
         reference::model<book> model(2);
         for (const auto& entry : state) {
             CHECK(model.apply(entry).second.empty());
         }
-        using candidate = test::book<Tuned, Price, Quantity, Hybrid, Tree, IdIndex, 0, 0>;
-        candidate actual({2, {Hybrid ? 2U : 0U}, Hybrid ? 1U : 0U});
+        using candidate = test::book<Tuned, Price, Quantity, Hybrid, Tree, IdIndex, 0, 0,
+                                     default_order_storage, Window, tracking_options{1, 1}>;
+        constexpr auto start = !Hybrid ? 0U : Window == window_mode::adaptive ? 100U : 2U;
+        constexpr auto width = !Hybrid                           ? 0U
+                               : Window == window_mode::adaptive ? 8U
+                               : Window == window_mode::manual   ? 2U
+                                                                 : 1U;
+        candidate actual({2, {start}, width});
         auto header = actual.metadata();
         header.order_count = static_cast<std::uint32_t>(state.size());
         CHECK(actual.restore(header, state) == snapshot_error::none);
+        if constexpr (Window == window_mode::manual) {
+            CHECK(actual.step_toward({1}).reached);
+        }
 
         if (trace) {
             trace->start(actual);
@@ -54,6 +64,9 @@ struct domain {
             filled += fill.amount.value;
         });
         const auto matches = std::span(observed).first(n);
+        if constexpr (Window == window_mode::manual) {
+            CHECK(actual.step_toward({2}).reached);
+        }
         const auto after = actual.capture();
         const auto orders = model.orders();
         bool same = result == expected && std::ranges::equal(matches, trades) &&
@@ -125,6 +138,10 @@ struct domain {
                 check_step<false, tree_kind::bplus>(state, cmd);
                 check_step<true, tree_kind::btree>(state, cmd);
                 check_step<false, tree_kind::btree>(state, cmd);
+                check_step<true, tree_kind::bplus, id_index_kind::linear, false,
+                           window_mode::manual>(state, cmd);
+                check_step<true, tree_kind::bplus, id_index_kind::grouped, true,
+                           window_mode::adaptive>(state, cmd);
                 ++transitions;
             }
         };

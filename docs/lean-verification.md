@@ -39,7 +39,7 @@ ctest --preset release
 
 The [verification job](../lean/verify.py) checks the version, rebuilds the
 Lean library and test executables, audits assumptions, checks policy restarts,
-configures the Release preset and builds four C++ exporters. Allow about
+configures the Release preset and builds five C++ exporters. Allow about
 1 GiB under `build/` for temporary traces, in addition to the build products.
 The job checks that checkpoints match preceding observations before splitting
 the largest trace into independent cases at book resets. It runs up to eight
@@ -55,8 +55,8 @@ cmake --build --preset native --target verify_lean
 ```
 
 The [audit](../lean/Audit.lean) checks that the root imports every library
-module, requires 302 named theorems and type-checks 41 central statements.
-It prints the assumptions of 34 representative theorems and checks
+module, requires 415 named theorems and type-checks 45 central statements.
+It prints the assumptions of 64 representative theorems and checks
 transitive dependencies throughout the library. The only permitted axioms
 are `propext`, `Classical.choice` and `Quot.sound`. A missing theorem, an
 extra axiom, a placeholder proof or a proof relying on native evaluation
@@ -106,8 +106,9 @@ bounded and storage executions with the C++ observation. It checks exact order
 and values, including the full book, best prices and queried IDs. A ready span
 checks all callbacks and the book at the span boundary. Snapshot errors are
 compared directly against the engine because the reference has no restore API.
-The [structure tests](lean-storage-verification.md#differential-evidence)
-run separately from the observations counted below.
+The [structure](lean-storage-verification.md#differential-evidence) and
+[window](lean-storage-verification.md#sliding-windows) checks run separately
+from the observations counted below.
 
 | Driver | Coverage in one run | Observations |
 |---|---|---:|
@@ -116,7 +117,7 @@ run separately from the observations counted below.
 | [Recovery and boundaries](../tests/lean_replay.cpp) | 38 restores, 106 ready spans and 64 commands at numeric and validation boundaries | 208 |
 | **Total** | Each restore, individual command or complete span counts once | **252,088** |
 
-Each of the 15,483 logical edges runs under 16 [C++ policy combinations](../tests/policies.hpp)
+Each of the 15,483 logical edges runs under 18 [C++ policy combinations](../tests/policies.hpp)
 per width pair. The job checks the exact command set for every state, all
 three ID queries, and the following distributions per width pair.
 
