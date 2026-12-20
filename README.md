@@ -241,7 +241,8 @@ The tenth template argument selects the storage policy. Inspect it through
 padding. With one million orders, 64-bit prices and quantities, a B+ tree only
 and linear IDs, the default book reserves 133.59 MiB in total. The flat pool
 configuration reserves 87.48 MiB. See the [order block measurements](docs/order-blocks.md)
-for same-price fills, cancellations and the effect of changing the slot budget.
+for the effect of changing the slot budget and the [fast path comparison](docs/order-block-fast-path-plan.md)
+for cancellation and same-price matching performance.
 
 The [Lean refinement proof](docs/lean-storage-verification.md#shared-order-blocks)
 covers shared and flat order storage. It shows that every valid shared slot

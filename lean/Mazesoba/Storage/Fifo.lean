@@ -94,6 +94,20 @@ theorem OK.head (ok : OK q xs) : q.next.start = xs.head? := ok.forward none True
 theorem OK.tail (ok : OK q xs) : q.prev.start = xs.getLast? :=
   (ok.backward none True.intro).trans (List.head?_reverse ..)
 
+/-- A live order's two links determine whether removing it empties the
+level. A cancellation need not reload the updated queue head. -/
+theorem empty_after_unlink (ok : OK q xs) (live : x ∈ xs) :
+    (q.unlink x).next.start = none ↔
+      q.prev.read (some x) = none ∧ q.next.read (some x) = none := by
+  have present : q.next.start ≠ none := by
+    rw [ok.head]
+    cases xs with
+    | nil => contradiction
+    | cons a as => simp
+  change (q.next.set (q.prev.read (some x)) (q.next.read (some x))).read none = none ↔ _
+  rw [Pointers.read_set]
+  cases q.prev.read (some x) <;> simp [Pointers.read, present]
+
 theorem push_ok (ok : OK q xs) (fresh : (xs ++ [x]).Nodup) :
     OK (q.push x) (xs ++ [x]) := by
   have old (i : Option Nat) (live : Source (xs ++ [x]) i) (ne : i ≠ some x) :
@@ -120,6 +134,17 @@ theorem neighbors (ok : OK q (l ++ x :: r)) (unique : (l ++ x :: r).Nodup) :
   rw [ok.backward _ live, ok.forward _ live, splice_back unique, splice unique,
     if_pos rfl, if_pos rfl]
   exact ⟨rfl, rfl⟩
+
+/-- A maker is selected from the queue head, so its predecessor is known. -/
+theorem head_prev (ok : OK q xs) (unique : xs.Nodup) (head : q.next.start = some x) :
+    q.prev.read (some x) = none := by
+  rw [ok.head] at head
+  cases xs with
+  | nil => contradiction
+  | cons y ys =>
+    simp only [List.head?_cons, Option.some.injEq] at head
+    subst y
+    exact (neighbors (l := []) (x := x) (r := ys) ok unique).1
 
 theorem unlink_ok (ok : OK q xs) (unique : xs.Nodup) (mem : x ∈ xs) :
     OK (q.unlink x) (xs.erase x) := by

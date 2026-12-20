@@ -26,26 +26,22 @@ public:
         words_.resize(total);
     }
 
-    void set(index bit) noexcept {
-        for (unsigned layer = 0; layer < depth_; ++layer) {
-            auto& word = words_[offsets_[layer] + (bit >> 6)];
-            const auto before = word;
-            word |= std::uint64_t{1} << (bit & 63);
-            if (before) {
-                break;
-            }
-            bit >>= 6;
-        }
-    }
-
-    void reset(index bit) noexcept { remove<false>(bit); }
+    void set(index bit) noexcept { edit<true>(bit); }
+    void reset(index bit) noexcept { edit<false>(bit); }
 
     // For a known extremum the first nonempty word on its path contains
     // the successor. A single occupied neighbor avoids the upper layers.
     template <bool Descending>
     [[nodiscard]] index pop_best(index bit) noexcept {
         assert(bit != none && bit == best<Descending>());
-        return remove<true, Descending>(bit);
+        for (unsigned layer = 0; layer < depth_; ++layer) {
+            auto& word = words_[offsets_[layer] + (bit >> 6)];
+            if (!update<false>(word, bit)) {
+                return descend<Descending>(layer, bit >> 6, word);
+            }
+            bit >>= 6;
+        }
+        return none;
     }
 
     template <bool Descending>
@@ -69,20 +65,37 @@ public:
     }
 
 private:
-    template <bool SelectNext, bool Descending = false>
-    index remove(index bit) noexcept {
-        for (unsigned layer = 0; layer < depth_; ++layer) {
-            auto& word = words_[offsets_[layer] + (bit >> 6)];
-            word &= ~(std::uint64_t{1} << (bit & 63));
-            if (word) {
-                if constexpr (SelectNext) {
-                    return descend<Descending>(layer, bit >> 6, word);
-                }
+    // Return true when the parent may need updating.
+    template <bool Set>
+    static bool update(std::uint64_t& word, index bit) noexcept {
+        const auto mask = std::uint64_t{1} << (bit & 63);
+        if constexpr (Set) {
+            const auto before = word;
+            word |= mask;
+            return !before;
+        } else {
+            word &= ~mask;
+            return !word;
+        }
+    }
+
+    template <bool Set>
+    void edit(index bit) noexcept {
+        // Layer zero starts at offset zero and usually ends the edit.
+        if (!depth_ || !update<Set>(words_[bit >> 6], bit)) {
+            return;
+        }
+        propagate<Set>(bit);
+    }
+
+    template <bool Set>
+    void propagate(index bit) noexcept {
+        for (unsigned layer = 1; layer < depth_; ++layer) {
+            bit >>= 6;
+            if (!update<Set>(words_[offsets_[layer] + (bit >> 6)], bit)) {
                 break;
             }
-            bit >>= 6;
         }
-        return none;
     }
 
     template <bool Descending>

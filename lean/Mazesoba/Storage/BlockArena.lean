@@ -94,7 +94,7 @@ theorem take_ok (ok : OK s a xs) (mem : i ∈ a.support s) :
 
 /-- Lane zero is used when a block is recycled or opened for the first time. -/
 def start (a : Arena) (s i top : Nat) (stack : List Nat) : Nat × Arena :=
-  let w := valid s i - 1
+  let w := cachedValid s i - 1
   (8*i, a.write s i w top stack false (w != 0))
 
 theorem start_ok (ok : OK s a xs) (inside : i < width s)
@@ -103,6 +103,7 @@ theorem start_ok (ok : OK s a xs) (inside : i < width s)
     (nodup : stack.Nodup) (rest : ∀ j, j ∈ stack ↔ j ∈ a.empty ∧ j ≠ i) :
     let r := a.start s i top stack
     OK s r.2 (r.1 :: xs) ∧ r.1 ∉ xs ∧ r.1 < s := by
+  rw [start, cachedValid_eq inside]
   have vacant : Mask s i (valid s i) xs := by
     rcases available with rfl | old
     · intro j
@@ -129,7 +130,7 @@ def release (a : Arena) (s x : Nat) : Arena :=
   let i := x/8
   let old := a.mask i
   let w := old ||| 2^(x%8)
-  let vacant := w == valid s i
+  let vacant := w == cachedValid s i
   a.write s i w a.unused (if vacant then i :: a.empty else a.empty)
     (old != 0) (!vacant)
 
@@ -147,6 +148,7 @@ theorem release_ok (ok : OK s a xs) (mem : x ∈ xs) :
     simp [w, i, nz]
   unfold release
   dsimp only
+  rw [cachedValid_eq (Nat.lt_of_lt_of_le opened ok.bound)]
   refine ⟨ok.bound, ok.unique.erase _, fun y hy => ok.placed y (List.erase_subset hy),
     ?_, ?_, ?_, ok.tracks.write (Nat.le_of_lt opened) (by omega) before after _⟩
   · intro j lt

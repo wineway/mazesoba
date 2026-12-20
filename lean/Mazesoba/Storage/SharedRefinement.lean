@@ -31,6 +31,27 @@ theorem shared_bounds {n : Nat} (pos : 0 < n) (small : n < 2^32)
     obtain ⟨lane, bound⟩ := (Blocks.valid_bit ..).mp bit
     exact ⟨lane, bound, Nat.lt_of_lt_of_le bound bounds.2⟩
 
+/-- Direct indexing uses the same slot as the block and lane pair.
+The padded array fits in a 64-bit byte count and each block starts at
+a multiple of 64 bytes from the aligned base for either node size. -/
+theorem shared_array_layout {slots bytes : Nat} (small : slots ≤ sentinel)
+    (size : bytes = 32 ∨ bytes = 40) :
+    let padded := Blocks.width slots * 8
+    slots ≤ padded ∧ padded ≤ 2^32 ∧ padded * bytes < 2^64 ∧
+      (∀ i, (8*i*bytes) % 64 = 0) ∧
+      ∀ x, x < slots → x/8 < Blocks.width slots ∧
+        8*(x/8) + x%8 = x ∧ (x+1)*bytes ≤ padded*bytes := by
+  unfold Blocks.width
+  unfold sentinel at small
+  intro padded
+  have bounds : slots ≤ padded ∧ padded ≤ 2^32 := by unfold padded; omega
+  refine ⟨bounds.1, bounds.2, ?_, ?_, ?_⟩
+  · rcases size with rfl | rfl <;> omega
+  · intro i
+    rcases size with rfl | rfl <;> omega
+  · intro x inside
+    exact ⟨by omega, by omega, Nat.mul_le_mul_right _ (by omega)⟩
+
 /-- Each link of the free stack may use the first slot of its block.
 Even the lane reserved by the single-vacancy cache is disjoint from it. -/
 theorem Blocks.Arena.OK.stack_safe {slots : Nat} {a : Blocks.Arena} {xs : List Nat}

@@ -240,7 +240,9 @@ def compare_storage(binaries, directory):
     compact = [*range(1, 10), 15, 16, 17, 511, 512, 513, 32777]
     budgets = [(n, n) for n in compact] + [(4, 0), (35, 0), (513, 0), (35, 36), (35, 79)]
     for n, k in budgets:
-        expected["O", str(n), str(k)] = Counter(A=3 * n + n // 2 + 1, F=2 * n + n // 2 + 2, C=1)
+        extra = 2 if n > 1 else 0
+        expected["O", str(n), str(k)] = Counter(A=3 * n + n // 2 + 1 + extra,
+                                                 F=2 * n + n // 2 + 2 + extra, C=1)
     if counts != expected:
         raise ValueError(f"incomplete storage traces {counts}")
     check = subprocess.run([STORAGE, path], text=True, capture_output=True)
@@ -261,6 +263,8 @@ def compare_storage(binaries, directory):
         # The first two orders each open a block. Corrupt the first borrowed slot.
         (("O", "4", "0"), 3, 2, "order slot mismatch"),
         (("O", "9", "9"), 10, 2, "order release mismatch"),
+        # A valid tail must still consume the only deferred vacancy.
+        (("O", "9", "9"), 11, 2, "order slot mismatch"),
     ]:
         start = headers[header]
         fields = rows[start + offset].split()

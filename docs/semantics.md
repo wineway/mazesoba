@@ -121,10 +121,13 @@ The [Lean storage proof](lean-storage-verification.md#shared-order-blocks)
 covers the shared pool and its equivalence with flat storage.
 
 Both [block pools](../include/mazesoba/detail/order_blocks.hpp) address an order
-by `8 * block + lane`. Live slots remain stable. The tail of a nonempty FIFO identifies
-its current block. A new order uses a free lane there, if available, then tries an empty
-block. Reclaiming an empty block uses the first order's inactive link. FIFO links determine
-the sequence even when a new tail occupies a lower lane than its predecessor.
+by `8 * block + lane` in one contiguous array. Each group of eight starts
+on a 64-byte boundary. Live slots remain stable. The tail of a nonempty FIFO
+identifies its current block. A new order uses a free lane there, if available.
+Otherwise the allocator checks for a reserved slot in shared mode, then tries
+a recycled block followed by an unopened block. Reclaiming an empty block uses
+the first order's inactive link. FIFO links determine the sequence even when
+a new tail occupies a lower lane than its predecessor.
 
 - **Shared blocks (default).** Reserve `ceil(S / 8)` blocks for `N <= S <= 2^32 - 1`
   usable slots. The default `S = min(ceil(5N / 2), 2^32 - 1)` uses 64-bit arithmetic
@@ -134,8 +137,10 @@ the sequence even when a new tail occupies a lower lane than its predecessor.
   across all prices. When all blocks are in use and the tail cannot take an order, the
   bitmap supplies a lane. With fewer than `N` live orders at least one lane must be
   available. When `S = N`, the first removal from a full pool keeps the sole free
-  slot separate and still marked occupied. An insertion takes it directly. A second
-  removal first returns the deferred slot to the regular masks.
+  slot separate and still marked occupied. All masks of live blocks are then zero,
+  so checking the tail first still consumes this reservation. A second removal
+  returns the deferred slot to the masks before freeing its own lane, even when
+  both share a block.
 - **Exclusive blocks.** Only the owning price can reuse a lane until the block empties.
   Holes outside the current tail block stay idle unless that block becomes the tail
   again or empties. With `k` live orders at most `k` blocks are in use. Reserving `N`
@@ -144,7 +149,8 @@ the sequence even when a new tail occupies a lower lane than its predecessor.
 
 Snapshots store `N` and the logical order sequence. Restoration reconstructs physical
 slots according to the target policy. Differential and allocation tests cover these
-policies in C++. The Lean storage model does not model the block allocator.
+policies in C++. The Lean model covers the shared and flat policies. Exclusive
+blocks are outside the current refinement proof.
 
 ### Linear ID index
 

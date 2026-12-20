@@ -224,7 +224,8 @@ void order_log(std::ostream& out, u32 n, u32 requested) {
     for (auto& x : orders)
         x = add(detail::none);
     drop(orders[0]);
-    orders[0] = add(detail::none);
+    // A live tail cannot offer a second lane while a vacancy is reserved.
+    orders[0] = add(n > 1 ? orders[1] : detail::none);
     for (auto x : orders)
         drop(x);
 
@@ -236,6 +237,14 @@ void order_log(std::ostream& out, u32 n, u32 requested) {
         drop(orders[i]);
     for (u32 i = 1; i < n; i += 2)
         orders[i] = add(orders[i - 1]);
+
+    if (n > 1) {
+        // Flush a pending vacancy, then allocate with and without a tail.
+        drop(orders[0]);
+        drop(orders[1]);
+        orders[0] = add(detail::none);
+        orders[1] = add(orders[0]);
+    }
 
     // Leave a vacancy across clear. Reopening must ignore old mask bytes.
     drop(orders[0]);

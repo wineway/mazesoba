@@ -36,18 +36,28 @@ theorem unlink_links (r : Rep cfg b s) (live : x ∈ (b.lane d).items)
     rw [Fifo.Table.other _ _ diff, List.erase_of_not_mem absent]
     exact (r.lane d).linked _ mem
 
+/-- Use the saved neighbours just as the matching engine does. This also
+allows the cancellation path to defer side selection until the last order. -/
+def hasNeighbor (q : Fifo) (slot : Nat) : Bool :=
+  decide (¬ (q.prev.read (some slot) = none ∧ q.next.read (some slot) = none))
+
 theorem still_live (r : Rep cfg b s) (live : x ∈ (b.lane d).items)
     (existing : row ∈ (b.lane d).index.rows) (key : row.key = x.key) :
-    (((b.lane d).links.unlink row.slot x.slot).get row.slot).next.start.isSome = true ↔
+    hasNeighbor ((b.lane d).links.get row.slot) x.slot = true ↔
       row.key ∈ ((b.lane d).items.erase x).map Item.key := by
+  have there : x ∈ (b.lane d).queue row.key := List.mem_filter.mpr ⟨live, by simp [key]⟩
+  have last := Fifo.empty_after_unlink ((r.lane d).linked _ existing)
+    (List.mem_map_of_mem (f := Item.slot) there)
   have head := (unlink_links r live existing key row existing).head
-  rw [head]
+  rw [Fifo.Table.unlink, Fifo.Table.get_put] at head
+  rw [head] at last
+  rw [hasNeighbor, decide_eq_true_eq, ← last]
   simp [List.filter_eq_nil_iff, List.mem_map]
 
 def trim (b : Impl p cfg.priceWidth) (d : Side) (row : Row) (slot : Nat) :
     Option (Creation p cfg.priceWidth) :=
   let a := b.lane d
-  if ((a.links.unlink row.slot slot).get row.slot).next.start.isSome then
+  if hasNeighbor (a.links.get row.slot) slot then
     some ⟨a.index, a.cache, b.levels, row.slot⟩
   else
     match b.levels.release row.slot with

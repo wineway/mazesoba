@@ -123,6 +123,29 @@ continue to use `N`.
 | [Deferred vacancy](../lean/Mazesoba/Storage/SharedPool.lean) | The first release from a full pool leaves a single reserved lane outside the live set. `sole_vacancy` proves it is the only available address. The next insertion consumes it or a second release flushes it. Reset is safe with stale mask bytes. |
 | [Order pool](../lean/Mazesoba/Storage/OrderPool.lean) and [FIFO tail](../lean/Mazesoba/Storage/Rest.lean) | The allocation hint comes from the stored FIFO. Every successful insert gets a fresh slot. Only FIFO links determine execution order. Arbitrary cancellation and maker removal use the same [release path](../lean/Mazesoba/Storage/Remove.lean). |
 
+The [fast paths](order-block-fast-path-plan.md) preserve slot selection.
+[`acquireTailFirst_eq` and `releaseWithRoom_eq`](../lean/Mazesoba/Storage/SharedPool.lean)
+prove equality of the complete allocator transitions, including the returned
+slot, relative to vacancy-first allocation and the original release rule.
+A reserved lane keeps the mask of every live tail zero. A reservation can
+only be created or flushed when a removal leaves one or two available lanes.
+[`cachedValid_eq`](../lean/Mazesoba/Storage/BlockMask.lean) justifies the
+mask used when opening and reclaiming a block.
+[`shared_array_layout`](../lean/Mazesoba/Storage/SharedRefinement.lean)
+checks the padded byte count, per-block alignment offsets and direct slot
+addressing for 32- and 40-byte orders. The C++ allocator supplies the aligned base.
+
+[`Bitmap.Image.stop_first`](../lean/Mazesoba/Storage/BitmapWords.lean)
+shows when a single edit of word `x / 64` gives the entire bitmap update.
+At any positive depth, a set can stop if the old word was nonzero and a
+reset can stop if the new word is nonzero. This applies to both the shared
+pool and the dense price index.
+
+[`empty_after_unlink` and `head_prev`](../lean/Mazesoba/Storage/Fifo.lean)
+justify deciding whether to retire a level from the two saved links and
+skipping the predecessor read for makers. The [level removal model](../lean/Mazesoba/Storage/Trim.lean)
+branches on the saved links.
+
 The original single-step, recovery and history theorems now use this
 representation through `OrderPool.OK`. The [audit](../lean/Audit.lean)
 pins the default policy, the budget expression and the two refinement
@@ -267,19 +290,20 @@ stale hints, invalid slot releases, counter overflow, missing hash lanes,
 a lost partial-block bit and a free mask hiding a live order.
 
 The [structure exporter](../tests/lean_storage.cpp) and
-[structure oracle](../lean/StorageCheck.lean) compare **225,167 observations
-in 36 cases**, or 225,203 records including headers.
+[structure oracle](../lean/StorageCheck.lean) compare **225,247 observations
+in 36 cases**, or 225,283 records including headers.
 
 | Cases | Observations | Checks |
 |---|---:|---|
 | Four trees, B+ and B-tree with 64- and 128-bit keys | 14,448 | 14,336 operations with both extrema and live node counts, plus 112 two-way visits. Each tree reaches multiple levels, splits on a hit and contracts to empty. |
 | Linear and grouped IDs | 386 | Hashes, live and vacant positions, colliding lookups, erasure, reuse and stored maker hints. |
 | Nine bitmap widths from 0 to 16,777,217 | 95 | C++ extrema after each action. Lean also checks the changed word path and both walks against the occupied indices. |
-| 21 shared order pools | 210,238 | 122,612 acquisitions, 87,605 releases and 21 resets. The oracle derives each returned slot from its own state and the input tail. |
+| 21 shared order pools | 210,318 | 122,652 acquisitions, 87,645 releases and 21 resets. The oracle derives each returned slot from its own state and the input tail. |
 
 The allocator traces cover all eight final-block lengths, physical slots
 above the live order limit, bitmap borrowing across word and layer
-boundaries, immediate and deferred reuse, and clearing before reopening.
+boundaries, a live tail with a pending reservation, a second release
+before reuse, and clearing before reopening.
 They include a compact 32,777-slot pool. The full book oracle also checks
 the logical results across commands.
 
@@ -289,7 +313,8 @@ reversed slot order, and resolves each name against the live pool.
 
 The [job](../lean/verify.py) checks coverage and deliberately corrupts
 a node count, an endpoint, a vacant position, a maker hint, a bitmap
-extremum, a slot budget, a borrowed lane and a release count. Each
+extremum, a slot budget, a borrowed lane, a release count and the slot
+returned for a pending vacancy. Each
 discrepancy must fail at the modified record. On a genuine
 structure mismatch it saves `build/lean-structures.txt`. To regenerate and
 replay just this part after the [full build](lean-verification.md#reproduce),
@@ -302,7 +327,21 @@ lean/.lake/build/bin/storageCheck build/structures.txt
 
 ## Revisions and checks
 
-### Shared block verification
+### Shared block fast paths
+
+A clean Lean 4.19.0 run of `python3 lean/verify.py --clean` checked 310
+required theorems and audited 2,857 theorem declarations. The policy
+check covered 1,600 restarts, maximum capacities and fault controls.
+The C++ comparison matched 225,283 structure records and 252,088 public
+observations. The job also rejected a deliberately misreported allocation
+with one reserved slot and a live tail.
+
+All CTest cases passed under GCC Debug, Release, native, ASan with UBSan,
+and Clang 21 Release. Each produced an identical structure trace.
+Valgrind Memcheck found no errors or leaks in the block tests or structure
+exporter. The Memcheck trace also matched byte for byte.
+
+### Original shared block verification at `e439d0e`
 
 A clean [verification job](lean-verification.md#reproduce) with Lean 4.19.0
 checked 302 required theorems and audited 2,831 theorem declarations. It

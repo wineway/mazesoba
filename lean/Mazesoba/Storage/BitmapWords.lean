@@ -105,6 +105,22 @@ def change (a : Image) (width : Nat) (set : Bool) (x : Nat) :=
 
 variable {a : Image} {n width : Nat}
 
+/-- The inline layer-zero edit is the entire update when the old word
+on set or the new word on reset is nonzero, at any positive depth. -/
+theorem stop_first (a : Image) (set : Bool) (x k : Nat) :
+    let old := a.read 0 (x / 64)
+    let new := edit set old (x % 64)
+    (if set then old else new) ≠ 0 →
+      a.propagate set x (k+1) = (a.write 0 (x / 64) new, false) := by
+  intro old new stop
+  induction k with
+  | zero =>
+    simp only [propagate, if_true, group_next, group_zero]
+    exact congrArg (Prod.mk (a.write 0 (x / 64) new)) (beq_eq_false_iff_ne.mpr stop)
+  | succ _ ih =>
+    rw [propagate, ih]
+    rfl
+
 /-- After k layers the lower prefix is correct, the carry is exact,
 and every higher layer still has its original contents. -/
 theorem propagate_ok (valid : a.Valid n m) (set : Bool) (x k : Nat) (le : k ≤ n) :

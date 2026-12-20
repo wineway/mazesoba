@@ -12,11 +12,14 @@ public:
     bool locked{};
     std::size_t bytes{};
     std::size_t budget{std::numeric_limits<std::size_t>::max()};
+    std::size_t rejected_bytes{}, rejected_alignment{};
 
 private:
     void* do_allocate(std::size_t n, std::size_t alignment) override {
         CHECK(!locked);
         if (n > budget - bytes) {
+            rejected_bytes = n;
+            rejected_alignment = alignment;
             throw std::bad_alloc();
         }
         void* p = std::pmr::new_delete_resource()->allocate(n, alignment);
@@ -34,6 +37,22 @@ private:
 };
 
 using namespace mazesoba;
+
+// A maximum-size shared pool needs 2^32 physical lanes after padding.
+// Reject the first allocation so the boundary test uses no large buffers.
+template <class Q>
+void largest_order_array() {
+    using Book = order_book<2, 3, std::uint64_t, Q>;
+    guarded_resource resource;
+    resource.budget = 0;
+    try {
+        Book book({1, {}, 0, detail::none}, &resource);
+        CHECK(false);
+    } catch (const std::bad_alloc&) {
+        CHECK(resource.rejected_bytes == (std::size_t{1} << 32) * Book::order_node_bytes);
+        CHECK(resource.rejected_alignment == 64);
+    }
+}
 
 template <class P, class Q, tree_kind Kind, id_index_kind IdIndex, bool Tuned,
           order_storage Storage = default_order_storage>
@@ -124,6 +143,8 @@ int main() {
     using u64 = std::uint64_t;
     using u128 = uint128_t;
     auto* old = std::pmr::set_default_resource(std::pmr::null_memory_resource());
+    largest_order_array<u64>();
+    largest_order_array<u128>();
     test_trees<u64, u64>();
     test_trees<u64, u128>();
     test_trees<u128, u64>();

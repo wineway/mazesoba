@@ -11,6 +11,12 @@ the audit. Theorem checking itself uses the Lean kernel. -/
 #print axioms Mazesoba.restore_iff_valid
 #print axioms Mazesoba.Words.widths_agree
 #print axioms Mazesoba.checkpoint_history
+#print axioms Mazesoba.Storage.shared_array_layout
+#print axioms Mazesoba.Storage.Blocks.cachedValid_eq
+#print axioms Mazesoba.Storage.SharedPool.acquireTailFirst_eq
+#print axioms Mazesoba.Storage.SharedPool.releaseWithRoom_eq
+#print axioms Mazesoba.Storage.Fifo.empty_after_unlink
+#print axioms Mazesoba.Storage.Fifo.head_prev
 #print axioms Mazesoba.Storage.SharedPool.acquire_ok
 #print axioms Mazesoba.Storage.SharedPool.release_ok
 #print axioms Mazesoba.Storage.shared_blocks_refine
@@ -29,6 +35,7 @@ the audit. Theorem checking itself uses the Lean kernel. -/
 #print axioms Mazesoba.Storage.Tree.Root.remove_leaves
 #print axioms Mazesoba.Storage.Tree.Root.visit_ok
 #print axioms Mazesoba.Storage.Tree.Root.best_ok
+#print axioms Mazesoba.Storage.Bitmap.Image.stop_first
 #print axioms Mazesoba.Storage.Bitmap.Image.change_ok
 #print axioms Mazesoba.Storage.Index.pop_best
 #print axioms Mazesoba.Storage.concrete_ok
@@ -300,7 +307,8 @@ run_cmd do
     ``Mazesoba.Words.widths_agree, ``Mazesoba.Words.cross_width_restore,
     ``Mazesoba.checkpoint_history,
     ``Mazesoba.Storage.OrderStorage.bounds, ``Mazesoba.Storage.Policy.OK.storage,
-    ``Mazesoba.Storage.shared_bounds, ``Mazesoba.Storage.Blocks.valid_bit,
+    ``Mazesoba.Storage.shared_bounds, ``Mazesoba.Storage.shared_array_layout,
+    ``Mazesoba.Storage.Blocks.cachedValid_eq, ``Mazesoba.Storage.Blocks.valid_bit,
     ``Mazesoba.Storage.Blocks.Mask.byte, ``Mazesoba.Storage.Blocks.Mask.first_set,
     ``Mazesoba.Storage.Blocks.Mask.take, ``Mazesoba.Storage.Blocks.Mask.open_block,
     ``Mazesoba.Storage.Blocks.Mask.release, ``Mazesoba.Storage.Blocks.Arena.Tracks.best,
@@ -310,7 +318,9 @@ run_cmd do
     ``Mazesoba.Storage.Blocks.Arena.borrow_ok, ``Mazesoba.Storage.Blocks.Arena.acquire_ok,
     ``Mazesoba.Storage.Blocks.Arena.same_block, ``Mazesoba.Storage.SharedPool.clear_ok,
     ``Mazesoba.Storage.SharedPool.reset_ok, ``Mazesoba.Storage.SharedPool.OK.sole_vacancy,
-    ``Mazesoba.Storage.SharedPool.OK.live_iff, ``Mazesoba.Storage.SharedPool.acquire_ok,
+    ``Mazesoba.Storage.SharedPool.reservedMaskZero, ``Mazesoba.Storage.SharedPool.acquireTailFirst_eq,
+    ``Mazesoba.Storage.SharedPool.releaseWithRoom_eq, ``Mazesoba.Storage.SharedPool.OK.live_iff,
+    ``Mazesoba.Storage.SharedPool.acquire_ok,
     ``Mazesoba.Storage.SharedPool.release_ok, ``Mazesoba.Storage.OrderPool.init_ok,
     ``Mazesoba.Storage.OrderPool.OK.safe, ``Mazesoba.Storage.OrderPool.acquire_ok,
     ``Mazesoba.Storage.OrderPool.release_ok, ``Mazesoba.Storage.order_tail_live,
@@ -323,7 +333,8 @@ run_cmd do
     ``Mazesoba.Storage.Chain.splice_back, ``Mazesoba.Storage.Chain.unlink,
     ``Mazesoba.Storage.Chain.free_stack, ``Mazesoba.Storage.Pointers.read_set,
     ``Mazesoba.Storage.Pointers.walk_eq, ``Mazesoba.Storage.Fifo.neighbors,
-    ``Mazesoba.Storage.Fifo.push_ok, ``Mazesoba.Storage.Fifo.unlink_ok,
+    ``Mazesoba.Storage.Fifo.empty_after_unlink, ``Mazesoba.Storage.Fifo.push_ok,
+    ``Mazesoba.Storage.Fifo.head_prev, ``Mazesoba.Storage.Fifo.unlink_ok,
     ``Mazesoba.Storage.Fifo.traverse, ``Mazesoba.Storage.push_links,
     ``Mazesoba.Storage.unlink_links, ``Mazesoba.Storage.still_live,
     ``Mazesoba.Storage.peek_head, ``Mazesoba.Storage.Ring.pos_mask,
@@ -394,7 +405,8 @@ run_cmd do
     ``Mazesoba.Storage.Bitmap.depth_bounds, ``Mazesoba.Storage.Bitmap.best_ok,
     ``Mazesoba.Storage.Bitmap.pop_ok, ``Mazesoba.Storage.Bitmap.visit_ok,
     ``Mazesoba.Storage.Bitmap.edit_bit, ``Mazesoba.Storage.Bitmap.word_alter,
-    ``Mazesoba.Storage.Bitmap.Image.propagate_ok, ``Mazesoba.Storage.Bitmap.Image.change_ok,
+    ``Mazesoba.Storage.Bitmap.Image.stop_first, ``Mazesoba.Storage.Bitmap.Image.propagate_ok,
+    ``Mazesoba.Storage.Bitmap.Image.change_ok,
     ``Mazesoba.Storage.Bitmap.level_count, ``Mazesoba.Storage.Bitmap.layout,
     ``Mazesoba.Storage.Bitmap.address_safe, ``Mazesoba.Storage.Bitmap.selected_safe,
     ``Mazesoba.Storage.Bitmap.Image.best_ok, ``Mazesoba.Storage.Bitmap.Image.pop_ok,

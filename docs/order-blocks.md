@@ -6,6 +6,10 @@ block count during a [longer replay](#sizing-for-a-longer-run) with 90% hot
 prices. Other distributions can exhaust the spare blocks. The pool then
 borrows vacant lanes across prices, preserving the full live order limit.
 
+The timings below describe the original shared implementation at `e439d0e`.
+See the [fast path comparison](order-block-fast-path-plan.md) for updated
+cancellation, posting and matching measurements.
+
 With one million orders on this machine, the default book reserved 133.59 MiB.
 Compared with the flat pool it processed 49.0% more same-price takers per
 second after turnover. Random cancellation throughput fell 10.4% and alternating

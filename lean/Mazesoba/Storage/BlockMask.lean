@@ -9,6 +9,20 @@ def width (s : Nat) := (s + 7) / 8
 
 def valid (s i : Nat) := 2 ^ min 8 (s - 8*i) - 1
 
+/-- The C++ pool caches the mask computed from the remainder.
+With no short block the quotient is one past the last block. -/
+def cachedValid (s i : Nat) :=
+  if i = s / 8 then 2 ^ (s % 8) - 1 else 255
+
+theorem cachedValid_eq {s i : Nat} (inside : i < width s) :
+    cachedValid s i = valid s i := by
+  unfold width at inside
+  unfold cachedValid valid
+  split
+  · rw [show min 8 (s - 8 * i) = s % 8 by omega]
+  · rw [show min 8 (s - 8 * i) = 8 by omega]
+    <;> rfl
+
 def first (w : Nat) := Node.ctz 8 w.testBit
 
 def pop (w : Nat) := w &&& (w-1)

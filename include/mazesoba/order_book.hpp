@@ -426,10 +426,14 @@ private:
         if (slot == none) {
             return {status::unknown_id};
         }
-        if (orders_[slot].direction == side::buy) {
-            remove<side::buy>(slot, where.bucket);
-        } else {
-            remove<side::sell>(slot, where.bucket);
+        const auto direction = orders_[slot].direction;
+        // Only removing the last order needs a side-specific price index.
+        if (const auto level = unlink_order<false>(slot, where.bucket); level != none) {
+            if (direction == side::buy) {
+                remove_level<side::buy>(level);
+            } else {
+                remove_level<side::sell>(level);
+            }
         }
         return {status::cancelled};
     }
@@ -450,9 +454,9 @@ private:
             remaining.value -= amount.value;
             if (resting == amount) {
                 if constexpr (Maker == maker_lookup::by_id) {
-                    remove<opposite>(slot, ids_.lookup(maker.id, orders_).bucket);
+                    remove_maker<opposite>(slot, ids_.lookup(maker.id, orders_).bucket);
                 } else {
-                    remove<opposite>(slot, ids_.maker_bucket(slot, maker.id, maker.hint));
+                    remove_maker<opposite>(slot, ids_.maker_bucket(slot, maker.id, maker.hint));
                 }
             } else {
                 maker.remaining = quantity{resting.value - amount.value};
@@ -499,10 +503,11 @@ private:
                                   ? current.level
                                   : prices_.template get_or_insert<Side>(order.limit.value, create);
         auto& level = levels_[level_id];
-        const auto slot = acquire_order(level.tail);
-        orders_[slot] = {remaining, order.id, level_id, level.tail, none, Side};
-        if (level.tail != none) {
-            orders_[level.tail].next = slot;
+        const auto tail = level.tail;
+        const auto slot = acquire_order(tail);
+        orders_[slot] = {remaining, order.id, level_id, tail, none, Side};
+        if (tail != none) {
+            orders_[tail].next = slot;
         } else {
             level.head = slot;
         }
@@ -514,34 +519,48 @@ private:
     }
 
     template <side Side>
-    void remove(index slot, std::size_t bucket) noexcept {
+    void remove_maker(index slot, std::size_t bucket) noexcept {
+        if (const auto level = unlink_order<true>(slot, bucket); level != none) {
+            remove_level<Side>(level);
+        }
+    }
+
+    // Return the level to retire, if any. An interior cancellation only
+    // touches the two neighbours and never needs to load the price level.
+    template <bool AtHead>
+    [[nodiscard]] index unlink_order(index slot, std::size_t bucket) noexcept {
         const auto& order = orders_[slot];
         const auto level_id = order.level;
-        auto& level = levels_[level_id];
-        if (order.prev == none) {
-            level.head = order.next;
+        assert(!AtHead || order.prev == none);
+        const auto prev = AtHead ? none : order.prev;
+        const auto next = order.next;
+        if (prev == none) {
+            levels_[level_id].head = next;
         } else {
-            orders_[order.prev].next = order.next;
+            orders_[prev].next = next;
         }
-        if (order.next == none) {
-            level.tail = order.prev;
+        if (next == none) {
+            levels_[level_id].tail = prev;
         } else {
-            orders_[order.next].prev = order.prev;
+            orders_[next].prev = prev;
         }
         ids_.erase(bucket, orders_);
         orders_.release(slot);
-        if (level.head == none) {
-            auto& current = best<Side>();
-            const auto key = level.limit.get().value;
-            if (current.level == level_id) {
-                assert(prices_.template best<Side>() == level_id);
-                const auto next = prices_.template pop_best<Side>(key);
-                current = next == none ? top{} : top{levels_[next].limit.get(), next};
-            } else {
-                prices_.template erase<Side>(key);
-            }
-            levels_.release(level_id);
+        return prev == none && next == none ? level_id : none;
+    }
+
+    template <side Side>
+    void remove_level(index level_id) noexcept {
+        auto& current = best<Side>();
+        const auto key = levels_[level_id].limit.get().value;
+        if (current.level == level_id) {
+            assert(prices_.template best<Side>() == level_id);
+            const auto next = prices_.template pop_best<Side>(key);
+            current = next == none ? top{} : top{levels_[next].limit.get(), next};
+        } else {
+            prices_.template erase<Side>(key);
         }
+        levels_.release(level_id);
     }
 
     top bid_, ask_;

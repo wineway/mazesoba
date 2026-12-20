@@ -21,14 +21,76 @@ struct node {
     u32 padding[7];
 };
 
-template <bool Shared>
+struct wide_node {
+    u32 next;
+    u32 padding[9];
+};
+
+// Keep one live lane in block zero. All masks in block one can then be
+// exercised without reaching the compact pool's deferred-vacancy case.
+void last_block_masks() {
+    for (u32 lanes = 1; lanes <= 8; ++lanes) {
+        const auto full = (1U << lanes) - 1;
+        detail::order_blocks<node, true> pool(8 + lanes, std::pmr::get_default_resource());
+        for (u32 holes = 0; holes <= full; ++holes) {
+            pool.clear();
+            CHECK(pool.acquire(none) == 0);
+            u32 tail = none;
+            for (u32 i = 0; i < lanes; ++i) {
+                tail = pool.acquire(tail);
+                CHECK(tail == 8 + i);
+            }
+            tail = none;
+            for (u32 i = 0; i < lanes; ++i) {
+                if (holes & (1U << i)) {
+                    pool.release(8 + i);
+                } else {
+                    tail = 8 + i;
+                }
+            }
+            // A completely empty block precedes borrowing from block zero.
+            for (u32 i = 0; i < lanes; ++i) {
+                if (holes & (1U << i)) {
+                    tail = pool.acquire(tail);
+                    CHECK(tail == 8 + i);
+                }
+            }
+            CHECK(pool.acquire(tail) == 1);
+        }
+    }
+}
+
+// A reserved vacancy still looks occupied. A second release may change
+// the very same mask, even when that block contains just two valid lanes.
+void deferred_release() {
+    for (u32 n : {10U, 16U, 514U}) {
+        detail::order_blocks<node, true> pool(n, std::pmr::get_default_resource());
+        for (u32 i = 0; i < n; ++i) {
+            CHECK(pool.acquire(i % 8 ? i - 1 : none) == i);
+        }
+        pool.release(n - 1);
+        CHECK(pool.acquire(0) == n - 1);
+        pool.release(n - 1);
+        pool.release(n - 2);
+        CHECK(pool.acquire(none) == n - 2);
+        CHECK(pool.acquire(n - 2) == n - 1);
+        pool.release(1);
+        pool.clear();
+        CHECK(pool.acquire(none) == 0);
+        CHECK(pool.acquire(0) == 1);
+    }
+}
+
+template <bool Shared, class Node = node>
 void placement() {
-    detail::order_blocks<node, Shared> pool(24, std::pmr::get_default_resource());
+    detail::order_blocks<Node, Shared> pool(24, std::pmr::get_default_resource());
+    const auto base = reinterpret_cast<std::uintptr_t>(&pool[0]);
     std::array<u32, 3> tail{none, none, none};
     for (u32 i = 0; i < 8; ++i) {
         for (u32 j = 0; j < tail.size(); ++j) {
             const auto slot = pool.acquire(tail[j]);
             CHECK(slot == j * 8 + i);
+            CHECK(reinterpret_cast<std::uintptr_t>(&pool[slot]) == base + slot * sizeof(Node));
             if (!i) {
                 CHECK(reinterpret_cast<std::uintptr_t>(&pool[slot]) % 64 == 0);
             } else {
@@ -195,8 +257,12 @@ void budgets() {
 } // namespace
 
 int main() {
+    last_block_masks();
+    deferred_release();
     placement<true>();
     placement<false>();
+    placement<true, wide_node>();
+    placement<false, wide_node>();
     pressure();
     fifo<shared_blocks>();
     fifo<shared_blocks>(35);
