@@ -2,7 +2,7 @@ import Mazesoba.Storage.Ready
 import Mazesoba.Storage.Placement
 
 /-! Observational refinement for finite logs, including restarts across
-different indexes, search targets, prefetch schedules and dense windows. -/
+different order pools, slot budgets, indexes, targets, schedules and windows. -/
 
 namespace Mazesoba.Storage
 
@@ -35,7 +35,7 @@ theorem cross_policy_restart (r : Rep cfg b s) (valid : q.OK cfg) (a z : Batch)
     ∃ src snap dst uninterrupted out,
       applyReady cfg b a pre = ⟨first.2, some src⟩ ∧
       Rep cfg src first.1 ∧ Impl.snapshot cfg src = some snap ∧
-      restore cfg (.init q cfg.priceWidth) snap = some (.none, dst) ∧ Rep cfg dst first.1 ∧
+      restore cfg (.init q cfg) snap = some (.none, dst) ∧ Rep cfg dst first.1 ∧
       applyReady cfg src a spans.flatten = ⟨last.2, some uninterrupted⟩ ∧
       series cfg dst z spans = ⟨last.2, some out⟩ ∧
       Rep cfg uninterrupted last.1 ∧ Rep cfg out last.1 ∧
@@ -68,13 +68,14 @@ theorem default_book {n start width : Nat} (pos : 0 < n) (small : n < 2^32)
     (last : 0 < width → start + (width - 1) < 2^64)
     (cs : List Command) (fits : ∀ c ∈ cs, Fits (defaultCfg n) c) :
     let cfg := defaultCfg n
-    let init := Impl.init (defaultPolicy start width) cfg.priceWidth
+    let init := Impl.init (defaultPolicy start width) cfg
     let expected := run cfg empty cs
     ∃ out, applyReady cfg init {mode := .scalar} cs = ⟨expected.2, some out⟩ ∧
       Rep cfg out expected.1 ∧ Observes cfg out expected.1 ∧
       ∀ obs, History cfg empty cs obs ↔ expected = obs := by
   have valid : (defaultPolicy start width).OK (defaultCfg n) :=
-    ⟨⟨by change 2 ≤ 19; decide, by change 3 ≤ 19; decide, pos, small⟩, price, size, last, by simp [defaultPolicy]⟩
+    ⟨⟨by change 2 ≤ 19; decide, by change 3 ≤ 19; decide, pos, small⟩, price, size, last,
+      by simp [defaultPolicy], Or.inl rfl⟩
   obtain ⟨out, he, rep⟩ := run_refines (init_rep valid) fits
   exact ⟨out, (apply_ready ..).trans he, rep, observe_rep rep,
     (log_correct (empty_wf _) fits).2⟩

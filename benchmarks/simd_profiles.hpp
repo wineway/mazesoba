@@ -15,6 +15,7 @@ struct profile {
     bool ready{};
     mazesoba::hash_mode hash = mazesoba::hash_mode::scalar;
     mazesoba::prefetch_schedule hints = mazesoba::prefetch_schedule::block;
+    mazesoba::order_storage storage = mazesoba::default_order_storage;
 };
 
 using mazesoba::hash_mode;
@@ -22,6 +23,11 @@ using mazesoba::maker_lookup;
 using mazesoba::prefetch_schedule;
 
 inline constexpr profile control{"control"};
+inline constexpr profile flat{.name = "flat", .storage = mazesoba::order_storage::flat};
+inline constexpr profile shared_blocks{.name = "shared_blocks",
+                                       .storage = mazesoba::order_storage::shared_blocks};
+inline constexpr profile exclusive_blocks{.name = "exclusive_blocks",
+                                          .storage = mazesoba::order_storage::exclusive_blocks};
 inline constexpr profile search{"search", {.simd_search = true}};
 inline constexpr profile moves{"moves", {.masked_shifts = true}};
 inline constexpr profile both{"both", {.simd_search = true, .masked_shifts = true}};

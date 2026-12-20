@@ -18,6 +18,7 @@ using ns = std::chrono::nanoseconds;
 
 struct measurements {
     mazesoba::memory_usage memory{};
+    std::uint32_t order_slots{};
     ns elapsed{};
     std::vector<std::int64_t> latency;
     counters events;
@@ -67,8 +68,9 @@ digest replay(const options& cfg, const trace<Book>& input, measurements& m) {
     using price = typename Book::price_rep;
     const price start_price = cfg.trace_path.empty() ? (cfg.width ? center - cfg.width / 2 : 0)
                                                      : scaled_integer<price>(cfg.dense_start);
-    Book book({cfg.orders, {start_price}, cfg.width});
+    Book book({cfg.orders, {start_price}, cfg.width, cfg.order_slots});
     m.memory = book.memory();
+    m.order_slots = book.order_slots();
     digest result;
     for (const auto& order : input.initial) {
         result.consume(book.apply(order));
@@ -97,9 +99,7 @@ digest replay(const options& cfg, const trace<Book>& input, measurements& m) {
                                      std::to_string(i * batch_size + 1));
         }
     }
-    const u64 per = cfg.workload == "sweep"
-                        ? sweep_size
-                        : (cfg.workload == "partial" || cfg.workload == "fill" ? 1 : 0);
+    const u64 per = fills_per_command(cfg.workload);
     result.live = book.size();
     if (result.failed ||
         (cfg.trace_path.empty() && (result.fills != per * input.batches.size() * batch_size ||
@@ -143,14 +143,16 @@ void run(const options& cfg) {
                  "ns_per_op,ops_per_s,p50_ns,p99_ns,"
                  "p999_ns,order_bytes,level_bytes,id_bytes,dense_bytes,tree_bytes,total_bytes,"
                  "cycles,instructions,cache_references,cache_misses,branches,branch_misses,"
-                 "fills,live,digest,profile\n"
+                 "fills,live,digest,profile,order_pool_bytes,order_slots\n"
               << cfg.cpu << ',' << cfg.bits << ',' << cfg.workload << ',' << cfg.orders << ','
-              << input.timed_ops << ',' << (cfg.trace_path.empty() ? std::to_string(cfg.hit) : "")
+              << input.timed_ops << ','
+              << (cfg.trace_path.empty() && !fifo_workload(cfg.workload) ? std::to_string(cfg.hit)
+                                                                         : "")
               << ',' << tree << ',' << (Book::use_hybrid ? "on" : "off") << ',' << cfg.width << ','
               << cfg.prefetch << ',' << ids << ',' << cfg.maker << ',' << cfg.dense_start << ','
               << std::fixed << std::setprecision(3) << cost << ',' << std::setprecision(0)
               << 1e9 / cost << ',' << percentile(500) << ',' << percentile(990) << ','
-              << percentile(999) << ',' << m.memory.orders / cfg.orders << ','
+              << percentile(999) << ',' << Book::order_node_bytes << ','
               << m.memory.levels / cfg.orders << ',' << m.memory.id_index << ','
               << m.memory.dense_index << ',' << m.memory.sparse_index << ',' << m.memory.total();
     for (const auto count : events) {
@@ -160,17 +162,17 @@ void run(const options& cfg) {
         }
     }
     std::cout << ',' << throughput.fills << ',' << throughput.live << ',' << throughput.hash << ','
-              << profiles::selected.name << '\n';
+              << profiles::selected.name << ',' << m.memory.orders << ',' << m.order_slots << '\n';
 }
 
 template <class Price, class Quantity, mazesoba::tree_kind Tree, mazesoba::id_index_kind Ids>
 void select_index(const options& cfg) {
     if (cfg.hybrid == "on" || (cfg.hybrid == "auto" && cfg.width != 0)) {
         run<mazesoba::order_book<2, 3, Price, Quantity, true, Tree, Ids, profiles::selected.nodes,
-                                 profiles::selected.maker>>(cfg);
+                                 profiles::selected.maker, profiles::selected.storage>>(cfg);
     } else {
         run<mazesoba::order_book<2, 3, Price, Quantity, false, Tree, Ids, profiles::selected.nodes,
-                                 profiles::selected.maker>>(cfg);
+                                 profiles::selected.maker, profiles::selected.storage>>(cfg);
     }
 }
 
@@ -220,12 +222,16 @@ int main_impl(int argc, char** argv) {
         const auto name = arg.substr(0, eq);
         const auto value = arg.substr(eq + 1);
         if (arg == "--help") {
-            std::cout << "mazesoba_bench [--cpu=N] [--perf] [--orders=N] [--ops=N] [--width=N] "
-                         "[--tree=bplus|btree] [--hybrid=auto|on|off] [--prefetch=0..511] "
-                         "[--ids=linear|grouped] "
-                         "[--hit=0..100] [--bits=64/64|64/128|128/64|128/128] "
-                         "[--workload=churn|post|cancel|partial|fill|sweep] [--maker=ask|bid]\n"
-                         "Use --trace=FILE [--start=N] in place of generator options.\n";
+            std::cout
+                << "mazesoba_bench [--cpu=N] [--perf] [--orders=N] [--live=N] [--ops=N] "
+                   "[--order-slots=N] [--width=N] "
+                   "[--tree=bplus|btree] [--hybrid=auto|on|off] [--prefetch=0..511] "
+                   "[--ids=linear|grouped] "
+                   "[--hit=0..100] [--bits=64/64|64/128|128/64|128/128] "
+                   "[--workload=churn|post|cancel|partial|fill|sweep|fifo|fifo-churn] "
+                   "[--maker=ask|bid]\n"
+                   "Shared blocks default to ceil(2.5 * orders) slots, capped at UINT32_MAX.\n"
+                   "Use --trace=FILE [--start=N] in place of generator options.\n";
             return 0;
         } else if (arg == "--perf") {
             cfg.perf = true;
@@ -233,6 +239,11 @@ int main_impl(int argc, char** argv) {
             throw std::invalid_argument("expected --option=value");
         } else if (name == "--orders") {
             cfg.orders = parse_number(value);
+        } else if (name == "--order-slots") {
+            cfg.order_slots = parse_number(value);
+        } else if (name == "--live") {
+            cfg.live = parse_number(value);
+            generated = true;
         } else if (name == "--ops") {
             cfg.ops = parse_number(value);
             generated = true;
@@ -301,12 +312,15 @@ int main_impl(int argc, char** argv) {
         if (!cfg.dense_start.empty()) {
             throw std::invalid_argument("--start requires --trace");
         }
-        if (cfg.orders < batch_size * sweep_size || cfg.ops == 0 || cfg.ops % batch_size ||
-            cfg.hit > 100 || cfg.width > center * 2) {
-            throw std::invalid_argument("need >=4096 orders, a positive multiple of 512 ops, "
-                                        "0..100 hit and width <= 2^31");
+        const auto live = cfg.live.value_or(cfg.orders);
+        if (live < batch_size * sweep_size || live > cfg.orders) {
+            throw std::invalid_argument("need 4096 <= live <= orders");
         }
-        if (cfg.workload == "partial" || cfg.workload == "fill" || cfg.workload == "sweep") {
+        if (cfg.ops == 0 || cfg.ops % batch_size || cfg.hit > 100 || cfg.width > center * 2) {
+            throw std::invalid_argument(
+                "need a positive multiple of 512 ops, 0..100 hit and width <= 2^31");
+        }
+        if (fills_per_command(cfg.workload)) {
             if (cfg.maker.empty()) {
                 cfg.maker = "ask";
             } else if (cfg.maker != "ask" && cfg.maker != "bid") {

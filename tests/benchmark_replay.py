@@ -66,11 +66,29 @@ def exercise(path):
         run(trace, "--bits=128/128", "--orders=1", reject=True)
     path.write_text("S,1,2,3\n")
     for option in ("--orders=0", "--ops=512", "--width=", "--maker=bid", "--ids=other",
-                   "--hit=0", "--prefetch=512", "--start=1", "--workload=sweep"):
+                   "--hit=0", "--live=4096", "--order-slots=99999", "--prefetch=512",
+                   "--start=1", "--workload=sweep"):
         run(trace, option, reject=True)
+    automatic = run(trace, "--orders=11")
+    assert automatic["order_slots"] == "28"
+    assert run(trace, "--orders=11", "--order-slots=0")["order_slots"] == "28"
+    for slots in (11, 40):
+        row = run(trace, "--orders=11", f"--order-slots={slots}")
+        assert row["order_slots"] == str(slots) and row["digest"] == automatic["digest"]
+        assert int(row["total_bytes"]) - int(row["order_pool_bytes"]) == (
+            int(automatic["total_bytes"]) - int(automatic["order_pool_bytes"]))
+    for live in (0, 4095, 8193):
+        run("--orders=8192", f"--live={live}", reject=True)
     for maker in ("bid", "ask"):
         row = run("--workload=sweep", f"--maker={maker}", "--ops=512", "--orders=4096")
         assert row["maker"] == maker and row["fills"] == "4096" and row["live"] == "0"
+        for workload in ("fifo", "fifo-churn"):
+            row = run(f"--workload={workload}", f"--maker={maker}", "--ops=512", "--orders=8192",
+                      "--live=4101")
+            assert row["maker"] == maker and row["fills"] == "4096" and row["live"] == "4101"
+            assert row["hot_pct"] == ""
+            assert row["order_slots"] == "20480"
+            assert int(row["order_pool_bytes"]) > 20480 * int(row["order_bytes"])
 
 
 if __name__ == "__main__":

@@ -111,8 +111,40 @@ emitting any trade.
 
 ## Index representations and preallocation bounds
 
-At most `N` orders can be live, so there are at most `N` nonempty price levels. The order
-and level pools each reserve `N` slots.
+At most `N` orders can be live, so there are at most `N` nonempty price levels. The level
+pool reserves `N` slots under every order storage policy. The optional flat order pool
+also reserves `N` slots.
+
+### Order blocks
+
+The [Lean storage proof](lean-storage-verification.md#shared-order-blocks)
+covers the shared pool and its equivalence with flat storage.
+
+Both [block pools](../include/mazesoba/detail/order_blocks.hpp) address an order
+by `8 * block + lane`. Live slots remain stable. The tail of a nonempty FIFO identifies
+its current block. A new order uses a free lane there, if available, then tries an empty
+block. Reclaiming an empty block uses the first order's inactive link. FIFO links determine
+the sequence even when a new tail occupies a lower lane than its predecessor.
+
+- **Shared blocks (default).** Reserve `ceil(S / 8)` blocks for `N <= S <= 2^32 - 1`
+  usable slots. The default `S = min(ceil(5N / 2), 2^32 - 1)` uses 64-bit arithmetic
+  before narrowing, so every supported logical capacity still fits. A nonzero
+  `order_slots` overrides `S`. Capacity checks and snapshot headers always use `N`.
+  The final mask excludes padding. A bitmap identifies nonempty blocks with free lanes
+  across all prices. When all blocks are in use and the tail cannot take an order, the
+  bitmap supplies a lane. With fewer than `N` live orders at least one lane must be
+  available. When `S = N`, the first removal from a full pool keeps the sole free
+  slot separate and still marked occupied. An insertion takes it directly. A second
+  removal first returns the deferred slot to the regular masks.
+- **Exclusive blocks.** Only the owning price can reuse a lane until the block empties.
+  Holes outside the current tail block stay idle unless that block becomes the tail
+  again or empties. With `k` live orders at most `k` blocks are in use. Reserving `N`
+  blocks therefore covers even one order per price. Slot IDs are 32 bits with `2^32 - 1`
+  reserved as the sentinel, so `8N <= 2^32 - 1`.
+
+Snapshots store `N` and the logical order sequence. Restoration reconstructs physical
+slots according to the target policy. Differential and allocation tests cover these
+policies in C++. The Lean storage model does not model the block allocator.
 
 ### Linear ID index
 

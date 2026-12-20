@@ -81,7 +81,7 @@ Omit the trade callback to discard individual fill reports.
 
 ## Precision and integer widths
 
-`order_book<PricePrecision, QuantityPrecision, PriceRep, QuantityRep, UseHybrid, Tree, IdIndex, Options, Maker>`
+`order_book<PricePrecision, QuantityPrecision, PriceRep, QuantityRep, UseHybrid, Tree, IdIndex, Options, Maker, Storage>`
 accepts scaled unsigned integers. Only the first two parameters are required. The caller parses
 external messages, scales the values, and checks their ranges. Read the raw integer through
 `.value`. Prices, quantities, and order IDs have distinct types. Changing a field's precision
@@ -127,7 +127,8 @@ to be zero. The default `true` preserves compatibility with four-argument instan
 A zero width routes every price through a tree while retaining the hybrid logic.
 See the [benchmark results](docs/performance.md) for a comparison.
 
-Set `max_orders` to the maximum number of live orders, from 1 through `2^32 - 1`.
+Set `max_orders` to the maximum number of live orders, from 1 through `2^32 - 1`
+for flat or shared storage. [Exclusive blocks](#order-storage) support up to `2^29 - 1`.
 The constructor uses the supplied `std::pmr::memory_resource*` to allocate the order pool,
 price level pool, ID hash table, optional dense index, and tree node pool. The resource must
 outlive the book. Invalid configurations throw `std::invalid_argument`. Allocation failures
@@ -205,6 +206,48 @@ fall back to a slot probe. All incoming commands still check complete IDs.
 Inspect the selected settings through `book::node_policy` and `book::maker_policy`.
 See the [paired measurements](docs/simd-performance.md) before enabling them.
 
+### Order storage
+
+The default `order_storage::shared_blocks` reserves **2.5 order slots per
+possible live order**. Each price takes eight-order blocks from this pool
+as needed. An arrival first tries the FIFO tail's block, then an empty block.
+When both are unavailable, it can use a free slot in a block occupied by
+another price. The new order always joins the back of its own FIFO.
+
+For `N = max_orders`, the automatic budget is `min(ceil(5N / 2), 2^32 - 1)`.
+Set `order_slots` to override it. Zero selects the automatic budget. A nonzero
+value must be between `max_orders` and `2^32 - 1` and requires shared storage.
+The live order limit, level pool, ID table and price indexes still use `N`.
+
+```cpp
+using book = mazesoba::order_book<2, 3>;
+book orders({.max_orders = 1'000'000});
+// orders.capacity() == 1'000'000
+// orders.order_slots() == 2'500'000
+
+book compact({.max_orders = 1'000'000, .order_slots = 1'000'000});
+```
+
+The tenth template argument selects the storage policy. Inspect it through
+`book::storage_policy`. The table uses `S = orders.order_slots()`.
+
+| Policy | Reservation | Cross-price reuse |
+|---|---|---|
+| `shared_blocks` (default) | `ceil(S / 8)` blocks | When the tail block and the empty block pool cannot serve an arrival |
+| `flat` | `N` orders | As soon as the order leaves |
+| `exclusive_blocks` | `N` blocks | Once the entire block is empty |
+
+`memory().orders` includes the backing blocks, free masks, bitmap and any final
+padding. With one million orders, 64-bit prices and quantities, a B+ tree only
+and linear IDs, the default book reserves 133.59 MiB in total. The flat pool
+configuration reserves 87.48 MiB. See the [order block measurements](docs/order-blocks.md)
+for same-price fills, cancellations and the effect of changing the slot budget.
+
+The [Lean refinement proof](docs/lean-storage-verification.md#shared-order-blocks)
+covers shared and flat order storage. It shows that every valid shared slot
+budget preserves the logical events and snapshots. The verification job also
+compares C++ allocation traces with the executable Lean model.
+
 ## Snapshots and command replay
 
 Call `capture()` between commands to obtain an owning logical snapshot. This convenience
@@ -217,8 +260,8 @@ The application stores the snapshot and log position at the same command boundar
 persistence, encoding, ordering, and deduplication. Encode logical fields independently of
 the C++ memory layout. The target must be empty and match the snapshot version, integer
 widths, precisions, and maximum live order count. Recovery can change the tree type, hybrid
-setting, dense range, ID index, node layout and maker lookup. These choices
-leave command, trade and snapshot types unchanged. Restore rebuilds all hints.
+setting, dense range, ID index, node layout, maker lookup, order storage and slot budget.
+These choices leave command, trade and snapshot types unchanged. Restore rebuilds all hints.
 
 ```cpp
 book orders({.max_orders = 100'000});

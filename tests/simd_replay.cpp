@@ -21,7 +21,9 @@ struct audit {
             .simd_search = true, .masked_shifts = true, .split_prices = true};
         constexpr auto schedule =
             Tree == tree_kind::bplus ? prefetch_schedule::staggered : prefetch_schedule::block;
-        using baseline = order_book<2, 3, P, Q, false>;
+        // Restore across both the price index and order storage policies.
+        using baseline = order_book<2, 3, P, Q, false, tree_kind::bplus, id_index_kind::linear,
+                                    tree_options{}, maker_lookup::by_id, order_storage::flat>;
         using candidate =
             order_book<2, 3, P, Q, true, Tree, id_index_kind::grouped, options, Maker>;
         using event = std::variant<typename baseline::apply_result, typename baseline::trade>;
@@ -110,9 +112,14 @@ int main(int argc, char** argv) {
     cfg.hit = 90;
     test.check(cfg);
 
-    cfg.orders = 100000;
     cfg.width = 0;
     cfg.ops = 65536;
+    cfg.workload = "fifo-churn";
+    for (auto side : {"bid", "ask"}) {
+        cfg.maker = side;
+        test.check(cfg);
+    }
+    cfg.orders = 100000;
     cfg.workload = "sweep";
     for (auto side : {"bid", "ask"}) {
         cfg.maker = side;

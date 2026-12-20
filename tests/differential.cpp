@@ -46,6 +46,9 @@ void run(u64 seed, unsigned capacity, unsigned steps, bool wide, test::lean_trac
     test::book<Tuned, P, Q, false, tree_kind::bplus, IdIndex> tree({capacity});
     test::book<Tuned, P, Q, true, tree_kind::btree, IdIndex> hybrid_btree({capacity, {start}, 129});
     test::book<Tuned, P, Q, false, tree_kind::btree, IdIndex> pure_btree({capacity});
+    constexpr auto storage = Tuned ? order_storage::exclusive_blocks : order_storage::flat;
+    test::book<Tuned, P, Q, true, tree_kind::bplus, IdIndex, 2, 3, storage> alternative(
+        {capacity, {start}, 129});
     constexpr auto other =
         IdIndex == id_index_kind::linear ? id_index_kind::grouped : id_index_kind::linear;
     test::book<!Tuned, P, Q, true, tree_kind::bplus, other> replay({capacity, {center}, 1});
@@ -140,6 +143,7 @@ void run(u64 seed, unsigned capacity, unsigned steps, bool wide, test::lean_trac
         verify(tree);
         verify(hybrid_btree);
         verify(pure_btree);
+        verify(alternative);
         if (trace) {
             trace->command(cmd, expected, fills, hybrid);
         }

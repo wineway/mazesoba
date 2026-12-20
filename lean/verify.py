@@ -216,8 +216,8 @@ def compare_storage(binaries, directory):
     header = None
     for i, line in enumerate(rows):
         op, *fields = line.split()
-        if op in ("T", "D", "B"):
-            header = (op, fields[0], fields[1]) if op == "T" else (op, fields[0])
+        if op in ("T", "D", "B", "O"):
+            header = (op, *fields[:2]) if op in ("T", "O") else (op, fields[0])
             if header in counts:
                 raise ValueError(f"duplicate storage case {header}")
             headers[header] = i
@@ -237,6 +237,10 @@ def compare_storage(binaries, directory):
         pops = size - reset
         totals = Counter(Q=1, S=size, Z=reset, L=(pops + 1) // 2, R=pops // 2)
         expected["B", str(width)] = +totals
+    compact = [*range(1, 10), 15, 16, 17, 511, 512, 513, 32777]
+    budgets = [(n, n) for n in compact] + [(4, 0), (35, 0), (513, 0), (35, 36), (35, 79)]
+    for n, k in budgets:
+        expected["O", str(n), str(k)] = Counter(A=3 * n + n // 2 + 1, F=2 * n + n // 2 + 2, C=1)
     if counts != expected:
         raise ValueError(f"incomplete storage traces {counts}")
     check = subprocess.run([STORAGE, path], text=True, capture_output=True)
@@ -247,20 +251,25 @@ def compare_storage(binaries, directory):
     if check.stdout.strip() != f"{path}: {len(rows)} structure records matched":
         raise RuntimeError(check.stdout)
     # Each corrupt observation must fail at the changed row, before section-end checks.
-    for header, column, reason in [
-        (("T", "bplus", "64"), 2, "tree node count mismatch"),
-        (("T", "btree", "128"), 4, "tree endpoint mismatch"),
-        (("D", "linear"), 3, "vacant bucket mismatch"),
-        (("D", "grouped"), 5, "stored maker hint mismatch"),
-        (("B", "65"), 2, "bitmap best mismatch"),
+    for header, offset, column, reason in [
+        (("T", "bplus", "64"), 1, 2, "tree node count mismatch"),
+        (("T", "btree", "128"), 1, 4, "tree endpoint mismatch"),
+        (("D", "linear"), 1, 3, "vacant bucket mismatch"),
+        (("D", "grouped"), 1, 5, "stored maker hint mismatch"),
+        (("B", "65"), 1, 2, "bitmap best mismatch"),
+        (("O", "35", "0"), 0, 3, "order budget mismatch"),
+        # The first two orders each open a block. Corrupt the first borrowed slot.
+        (("O", "4", "0"), 3, 2, "order slot mismatch"),
+        (("O", "9", "9"), 10, 2, "order release mismatch"),
     ]:
         start = headers[header]
-        fields = rows[start + 1].split()
+        fields = rows[start + offset].split()
         fields[column] = str(int(fields[column]) + 1)
         bad = directory / "corrupt-structure.txt"
-        bad.write_text(rows[start] + " ".join(fields) + "\n", encoding="ascii")
+        prefix = "".join(rows[start:start + offset])
+        bad.write_text(prefix + " ".join(fields) + "\n", encoding="ascii")
         check = subprocess.run([STORAGE, bad], text=True, capture_output=True)
-        if not check.returncode or f":2 {reason}" not in check.stderr:
+        if not check.returncode or f":{offset + 1} {reason}" not in check.stderr:
             raise RuntimeError(f"structure negative control failed for {header}\n{check.stderr}")
     print(f"storage matched {len(rows):,} records including {len(counts)} case headers", flush=True)
 

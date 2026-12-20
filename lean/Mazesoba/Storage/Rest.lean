@@ -111,12 +111,24 @@ theorem push_links {a : Creation p cfg.priceWidth} {item : Item}
       change none = _ at empty
       exact False.elim (nonempty (by simpa using empty.symm))
 
+/-- The allocation hint is the previous FIFO tail, including after cancellation.
+A newly allocated level ignores all stale endpoints. -/
+def orderTail {w : Width} (b : Impl p w) (d : Side) (level : Nat) :=
+  ((b.lane d).links.openLevel b.levels level).prev.start
+
+theorem order_tail_live {a : Creation p cfg.priceWidth} {key : Nat}
+    (ok : Created cfg b d key a) (t : Nat) (tail : orderTail b d a.slot = some t) :
+    t ∈ (b.items d).map Item.slot := by
+  have last := (ok.links _ ok.destination).tail
+  obtain ⟨item, mem, eq⟩ := List.mem_map.mp (List.mem_of_getLast? (last.symm.trans tail))
+  exact List.mem_map.mpr ⟨item, List.mem_append_left _ (List.mem_filter.mp mem).1, eq⟩
+
 def rest (cfg : Config) (b : Impl p cfg.priceWidth) (d : Side) (o : Order) (addr : Id.Addr) :
     Option (Impl p cfg.priceWidth) :=
   match getLevel cfg b d o.price.val with
   | none => none
   | some level =>
-    match b.orders.acquire cfg.capacity with
+    match b.orders.acquire cfg.capacity (orderTail b d level.slot) with
     | none => none
     | some (slot, orders) =>
       if addr ∈ b.ids.map Id.Cell.addr then none else
@@ -142,8 +154,8 @@ theorem rest_ok (r : Rep cfg b s) (clear : ∀ y ∈ s.side d.flip, before d o.p
   obtain ⟨level, create, ok, low, high, _⟩ := get_level_allocates r room valid.1.2.1 d
   obtain ⟨arena, reserve, funded, _⟩ := Arena.State.reserve_ok r.arena
     (target := level.index.nodes + (b.lane d.flip).index.nodes) (by omega) (by omega)
-  obtain ⟨slot, orders, alloc, pool, free, _⟩ := Pool.acquire_ok (r.orders d)
-    (by rw [List.length_map, r.item_count]; exact room)
+  obtain ⟨slot, orders, alloc, pool, free, _⟩ := OrderPool.acquire_ok (r.orders d)
+    r.policy.storage (by rw [List.length_map, r.item_count]; exact room) (order_tail_live ok)
   let item : Item := ⟨slot, o⟩
   let lane : Lane p cfg.priceWidth :=
     ⟨Item.link d item (b.lane d).items, level.index, level.top,

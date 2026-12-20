@@ -14,6 +14,15 @@ from pathlib import Path
 from matrix import TREES, summarize
 
 
+# Override the shared pool's automatic budget in the million-order cases.
+# Keep the price and ID indexes identical across all storage policies.
+SLOT_BUDGETS = {"shared_1x": 1_000_000, "shared_2x": 2_000_000, "shared_8x": 8_000_000}
+
+
+def executable(profile):
+    return "shared_blocks" if profile in SLOT_BUDGETS else profile
+
+
 def lifetimes(path, fifo):
     """Include maker placement and alternate sweep direction on every cycle."""
     center = 1 << 30
@@ -72,6 +81,31 @@ def cases(args):
               for side in ("ask", "bid")}
     logs = {f"trace-{i}": [f"--trace={path}", f"--orders={args.trace_orders}"]
             for i, path in enumerate(args.trace, 1)}
+    if args.suite == "blocks":
+        policies = ("flat", "shared_blocks", "exclusive_blocks")
+        profiles = (*policies, "shared_1x")
+        budgets = (*policies, *SLOT_BUDGETS)
+        for workload in ("fifo", "fifo-churn", "sweep"):
+            for maker in ("ask", "bid"):
+                variants = budgets if workload != "sweep" and maker == "ask" else profiles
+                yield "blocks", f"{workload}-{maker}", [
+                    "--orders=1000000", "--width=0", "--ops=65536",
+                    f"--workload={workload}", f"--maker={maker}"], variants
+        for workload in ("cancel", "post", "churn"):
+            for hot in (0, 90):
+                variants = budgets if hot else profiles
+                yield "blocks", f"{workload}-{hot}", [
+                    *million, "--width=0", f"--workload={workload}", f"--hit={hot}"], variants
+        for workload in ("churn", "fifo-churn"):
+            ops = 524288 if workload == "churn" else 65536
+            for pct in (80, 95):
+                yield "blocks", f"{workload}-{pct}pct", [
+                    "--orders=1000000", f"--live={pct * 10000}", "--width=0",
+                    f"--ops={ops}", f"--workload={workload}"], profiles
+        yield "blocks", "hybrid", large, profiles
+        for label, flags in logs.items():
+            yield "blocks", label, flags, policies
+        return
     cycles = {name: [f"--trace={args.out / (name + '.csv')}", "--orders=100000"]
               for name in ("fifo", "levels")}
     for tree in TREES:
@@ -143,21 +177,24 @@ def compile_profile(args, profile):
 def run(args, matrix, stream):
     build = dict(suite=args.suite, compiler=Path(args.cxx).name, arch=args.arch)
     rng = random.Random(0xB334D)
-    digests, memory = {}, {}
+    digests, memory, order_pools = {}, {}, {}
     samples = defaultdict(list)
     writer = None
     for trial in range(1, args.repeat + 1):
         for phase, case, flags, profiles in rng.sample(matrix, len(matrix)):
             for profile in rng.sample(profiles, len(profiles)):
-                command = [args.out / profile, f"--cpu={args.cpu}", *flags]
+                binary = executable(profile)
+                command = [args.out / binary, f"--cpu={args.cpu}", *flags]
+                if profile in SLOT_BUDGETS:
+                    command.append(f"--order-slots={SLOT_BUDGETS[profile]}")
                 if args.perf:
                     command.append("--perf")
                 output = subprocess.check_output(command, text=True)
                 row, = csv.DictReader(output.splitlines())
-                if args.suite == "defaults":
-                    row["profile"] = profile
-                if row["profile"] != profile or row["cpu"] != str(args.cpu):
+                if (args.suite != "defaults" and row["profile"] != binary) or (
+                        row["cpu"] != str(args.cpu)):
                     raise RuntimeError(f"unexpected build or CPU for {command}")
+                row["profile"] = profile
                 # The same log must agree across trees, policies and trials.
                 key = (phase, case)
                 digest = tuple(row[f] for f in ("ops", "fills", "live", "digest"))
@@ -166,7 +203,16 @@ def run(args, matrix, stream):
                 layout = (row["tree"], row["ids"], row["bits"], row["width"], row["orders"])
                 reserved = tuple(row[f] for f in ("order_bytes", "level_bytes", "id_bytes",
                                                   "dense_bytes", "tree_bytes", "total_bytes"))
-                if memory.setdefault(layout, reserved) != reserved:
+                if phase == "blocks":
+                    pool = int(row["order_pool_bytes"])
+                    budget = (pool, row["order_slots"])
+                    if order_pools.setdefault((*layout, profile), budget) != budget:
+                        raise RuntimeError(f"order pool changed for {command}")
+                    # All other reservations must agree across storage policies.
+                    reserved = (*reserved[:-1], int(row["total_bytes"]) - pool)
+                # A historical driver can select a different default order pool.
+                reservation_key = (*layout, profile) if phase == "defaults" else layout
+                if memory.setdefault(reservation_key, reserved) != reserved:
                     raise RuntimeError(f"reservation changed for {command}")
                 samples[(phase, case, *layout, profile)].append(row)
                 record = dict(**build, trial=trial, phase=phase, case=case, **row)
@@ -183,7 +229,7 @@ def write_summary(build, samples, repeat, stream):
     writer = None
     for key, rows in sorted(samples.items()):
         phase, case = key[:2]
-        baseline = samples[(*key[:-1], "control")]
+        baseline = samples[(*key[:-1], "flat" if phase == "blocks" else "control")]
         if len(rows) != repeat or len(baseline) != repeat:
             raise RuntimeError("missing or duplicate measurements")
         record = dict(**build, phase=phase, case=case, **summarize(rows, tail=True))
@@ -202,7 +248,8 @@ def write_summary(build, samples, repeat, stream):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True, type=Path, help="scratch directory for this build")
-    parser.add_argument("--suite", choices=("full", "avx2", "cross", "defaults"), default="full")
+    parser.add_argument("--suite", choices=("full", "avx2", "cross", "defaults", "blocks"),
+                        default="full")
     parser.add_argument("--baseline", type=Path,
                         help="directory with historical benchmarks and include for --suite=defaults")
     parser.add_argument("--cxx", default="g++")
@@ -228,7 +275,7 @@ def main():
         parser.error("baseline must contain the historical driver and headers")
     args.out.mkdir(parents=True, exist_ok=True)
     matrix = list(cases(args))
-    profiles = sorted({p for *_, variants in matrix for p in variants})
+    profiles = sorted({executable(p) for *_, variants in matrix for p in variants})
     outputs = {"raw.csv", *profiles}
     if args.suite in ("full", "cross"):
         outputs.update(("fifo.csv", "levels.csv", "random.csv", "ties-2048.csv", "ties-8192.csv"))

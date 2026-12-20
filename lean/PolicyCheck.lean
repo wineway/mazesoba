@@ -16,19 +16,20 @@ def order (id : Nat) (d : Side) (key qty : Nat) : Command :=
 def colliders :=
   ((List.range 1024).filter fun i => mixId i % 32 == 31).take 20
 
-def testCase (cfg : Config) (p : Policy) (batch : Batch) : Test Unit := do
+def testCase (cfg : Config) (storage : OrderStorage) (p : Policy) (batch : Batch) : Test Unit := do
   let center := if cfg.priceWidth = .w64 then 2^63 else 2^64
   let lot := if cfg.qtyWidth = .w64 then 1 else 2^70
   -- All 16 makers hash to the last group. Four wrap to group zero.
   let seed := (colliders.take 16).zipIdx.map fun (id,i) =>
     order id .sell (center - 80 + (i / 2) * 23) (lot*2)
   let a := run cfg empty seed
-  let source := applyReady cfg (.init (defaultPolicy (center-3) 7) _) {} seed
+  let origin := {defaultPolicy (center-3) 7 with storage}
+  let source := applyReady cfg (.init origin cfg) {} seed
   let some b := source.answer | throw "source execution fault"
   let some snap := Impl.snapshot cfg b | throw "source capture fault"
   unless a.1.size = 16 && snap = capture cfg a.1 && source.events = a.2 do
     throw "invalid full-book setup"
-  let some (.none, next) := Storage.restore cfg (.init p _) snap | throw "policy restore fault"
+  let some (.none, next) := Storage.restore cfg (.init p cfg) snap | throw "policy restore fault"
   unless Impl.snapshot cfg next = some snap do throw "policy migration mismatch"
   let atId := fun i : Nat => colliders[i]?.getD 0
   if p.ids ≠ .linear then
@@ -59,6 +60,10 @@ def testCase (cfg : Config) (p : Policy) (batch : Batch) : Test Unit := do
     for g in [:p.ids.groups cfg.capacity] do
       unless out.fields.count g = 0 do throw "stale overflow count"
 
+def migrations : List (OrderStorage × OrderStorage) :=
+  [(.flat, .shared 0), (.shared 0, .flat), (.shared 0, .shared 0),
+   (.shared 0, .shared 16), (.shared 16, .shared 19)]
+
 def matrix : Test Nat := do
   unless colliders.length = 20 do throw "short collision stream"
   let mut count := 0
@@ -76,12 +81,50 @@ def matrix : Test Nat := do
                  split := w == .w128, start := if hybrid then center - 64 else 0,
                  width := if hybrid then 129 else 0}
               let batch : Batch := {target := t, schedule := if hybrid then .staggered else .block}
-              match testCase cfg p batch with
-              | .ok _ => count := count+1
-              | .error err => throw s!"{repr cfg} {repr p} {err}"
+              for (src, dst) in migrations do
+                match testCase cfg src {p with storage := dst} batch with
+                | .ok _ => count := count+1
+                | .error err => throw s!"{repr cfg} {repr p} {repr src} → {repr dst} {err}"
   return count
 
+/-- Two prices open blocks 0 and 1, and the third must borrow a lane.
+A lost bitmap or a mask that hides the live head must cause a fault. -/
+def shared : Test Unit := do
+  let cfg := defaultCfg 4
+  let p := defaultPolicy 0 0
+  let seed := [order 0 .sell 10 1, order 1 .sell 11 1]
+  let some b := (runExec cfg (.init p cfg) seed).answer | throw "shared setup"
+  let .shared pool := b.orders | throw "unexpected flat storage"
+  unless pool.limit == 10 && pool.arena.unused == 2 && pool.live 0 && pool.live 8 &&
+      !(pool.live 10) && !(pool.live sentinel) && (pool.release 10).isNone do
+    throw "short final order block"
+  let third := order 2 .sell 12 1
+  let some (borrowed, _) := (exec cfg b third).answer | throw "missing shared lane"
+  unless borrowed.orders.live 1 do throw "wrong partial block"
+  let lost := {pool.arena with bits := {}}
+  let noBit := {b with orders := .shared {pool with arena := lost}}
+  unless (exec cfg noBit third).answer.isNone do throw "ignored missing partial bit"
+  let wrong := {pool.arena with free := pool.arena.free.insert 0 255}
+  let hidden := {b with orders := .shared {pool with arena := wrong}}
+  unless (exec cfg hidden (.cancel 0)).answer.isNone do throw "ignored missing order slot"
+  let compact : Policy := {storage := .shared 4}
+  let full := seed ++ [third, order 3 .sell 13 1]
+  let some q := (runExec cfg (.init compact cfg) full).answer | throw "compact setup"
+  let some (reduced, _) := (exec cfg q (.cancel 1)).answer | throw "deferred release"
+  let .shared h := reduced.orders | throw "missing compact storage"
+  unless h.vacancy == some 1 && !h.live 1 && (h.release 1).isNone do
+    throw "deferred address live"
+  let some (flushed, _) := (exec cfg reduced (.cancel 0)).answer | throw "vacancy flush"
+  let .shared a := flushed.orders | throw "missing flushed storage"
+  unless a.vacancy.isNone && a.arena.mask 0 == 3 &&
+      a.arena.bits.best .sell 1 == some 0 do throw "deferred mask mismatch"
+  let some (next, _) := (exec cfg reduced (order 1 .sell 10 1)).answer | throw "vacancy reuse"
+  unless next.orders.live 1 && next.orders.size == 4 do throw "lost reserved slot"
+
 def large : Test Unit := do
+  for (n, budget) in [(1, 3), (35, 88), (1000000, 2500000), (1717986917, sentinel - 2),
+      (1717986918, sentinel), (1717986919, sentinel), (sentinel, sentinel)] do
+    unless (OrderStorage.shared 0).slots n == budget do throw "automatic order budget"
   let cfg : Config := ⟨38, 38, .w128, .w128, sentinel⟩
   let start := 2^128 - sentinel
   let id := 0x65768ab95889ba95
@@ -99,7 +142,7 @@ def large : Test Unit := do
     order high .sell (2^128-1) 3, .cancel 0, order 0 .buy (2^128-1) 5]
   for ids in [IdPolicy.linear, .grouped .bucket] do
     let p : Policy := {ids, start, width := sentinel, search := .avx2, split := true}
-    let mut b := Impl.init p cfg.priceWidth
+    let mut b := Impl.init p cfg
     let mut s := empty
     for c in rows do
       let ref := step cfg s c
@@ -117,7 +160,7 @@ def faults : Test Unit := do
   for kind in [Kind.bplus, .btree] do
     let cfg := defaultCfg 2
     let policy : Policy := {hybrid := false, kind}
-    let some full := (runExec cfg (.init policy _)
+    let some full := (runExec cfg (.init policy cfg)
       [order 0 .sell 10 1, order 1 .sell 11 1]).answer | throw "leaf setup"
     let tree := full.ask.index.high
     let q := tree.chain.links
@@ -136,7 +179,7 @@ def faults : Test Unit := do
       unless (looped.visit .sell).isNone && (looped.visit .buy).isNone do
         throw "cyclic leaf chain was traversed"
   let cfg := defaultCfg 1
-  let b := Impl.init (defaultPolicy 0 0) cfg.priceWidth
+  let b := Impl.init (defaultPolicy 0 0) cfg
   let some (live, _) := (exec cfg b (order 0 .sell 10 1)).answer | throw "fault setup"
   let broken := {live with ids := []}
   let consumed := exec cfg broken (order 1 .buy 10 1)
@@ -154,7 +197,7 @@ def faults : Test Unit := do
   unless dangling.visit.isNone && (exec cfg dangling (order 1 .buy 10 1)).answer.isNone do
     throw "dangling level was read"
   let grouped : Policy := {ids := .grouped .bucket}
-  let some (maker, _) := (exec cfg (.init grouped _) (order 0 .sell 10 1)).answer
+  let some (maker, _) := (exec cfg (.init grouped cfg) (order 0 .sell 10 1)).answer
     | throw "hint setup"
   let saved := Id.Counters.write maker.fields.saved 0 11
   let stale := {maker with fields := {maker.fields with saved}}
@@ -180,8 +223,8 @@ def faults : Test Unit := do
 end PolicyCheck
 
 def main : IO Unit := do
-  match PolicyCheck.large *> PolicyCheck.faults *> PolicyCheck.matrix with
+  match PolicyCheck.large *> PolicyCheck.shared *> PolicyCheck.faults *> PolicyCheck.matrix with
   | .error err => throw (IO.userError err)
   | .ok count =>
-    unless count = 320 do throw (IO.userError "incomplete policy matrix")
+    unless count = 1600 do throw (IO.userError "incomplete policy matrix")
     IO.println s!"Checked {count} policy restarts, maximum capacities and fault controls"

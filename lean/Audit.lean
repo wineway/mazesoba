@@ -11,6 +11,10 @@ the audit. Theorem checking itself uses the Lean kernel. -/
 #print axioms Mazesoba.restore_iff_valid
 #print axioms Mazesoba.Words.widths_agree
 #print axioms Mazesoba.checkpoint_history
+#print axioms Mazesoba.Storage.SharedPool.acquire_ok
+#print axioms Mazesoba.Storage.SharedPool.release_ok
+#print axioms Mazesoba.Storage.shared_blocks_refine
+#print axioms Mazesoba.Storage.shared_flat_equivalent
 #print axioms Mazesoba.Storage.init_rep
 #print axioms Mazesoba.Storage.get_level_allocates
 #print axioms Mazesoba.Storage.Rep.node_layout
@@ -77,7 +81,54 @@ open Mazesoba Mazesoba.Storage Mazesoba.Words
 variable {cfg : Config} {p q : Policy} {b : Impl p cfg.priceWidth} {s : Book}
   {c : Command} {w : Width} {xs : List Command}
 
-example (ok : p.OK cfg) : Rep cfg (Impl.init p cfg.priceWidth) empty := init_rep ok
+example (ok : p.OK cfg) : Rep cfg (Impl.init p cfg) empty := init_rep ok
+
+example (start width : Nat) : (defaultPolicy start width).storage = .shared 0 := rfl
+
+example (n : Nat) : (OrderStorage.shared 0).slots n = min ((5*n+1)/2) (2^32-1) := rfl
+
+example {a : Blocks.Arena} {n : Nat} {live : List Nat} (ok : Blocks.Arena.OK n a live)
+    (small : n ≤ sentinel) (room : live.length < n) (full : a.unused = Blocks.width n)
+    (busy : a.empty = []) :
+    ∃ i, a.bits.best .sell (Blocks.width n) = some i ∧ i ∈ a.support n ∧
+      ∀ j ∈ a.support n, i ≤ j :=
+  Blocks.Arena.borrow_ok ok small room full busy
+
+example {os : OrderPool} {live : List Nat} {tail : Option Nat}
+    (ok : OrderPool.OK p.storage cfg.capacity os live) (valid : p.OK cfg)
+    (room : live.length < cfg.capacity) (linked : ∀ t, tail = some t → t ∈ live) :
+    ∃ slot out, os.acquire cfg.capacity tail = some (slot, out) ∧
+      OrderPool.OK p.storage cfg.capacity out (slot :: live) ∧
+      slot ∉ live ∧ slot < p.storage.slots cfg.capacity :=
+  OrderPool.acquire_ok ok valid.storage room linked
+
+example {os : OrderPool} {live : List Nat} {x : Nat}
+    (ok : OrderPool.OK p.storage cfg.capacity os live) (mem : x ∈ live) :
+    ∃ out, os.release x = some out ∧
+      OrderPool.OK p.storage cfg.capacity out (live.erase x) := OrderPool.release_ok ok mem
+
+example {k : Nat} (r : Rep cfg b s) (uses : p.storage = .shared k)
+    (batch : Batch) (fits : ∀ c ∈ xs, Fits cfg c) :
+    let expected := run cfg s xs
+    ∃ out pool, applyReady cfg b batch xs = ⟨expected.2, some out⟩ ∧
+      Rep cfg out expected.1 ∧ Observes cfg out expected.1 ∧
+      out.orders = .shared pool ∧ pool.count = expected.1.size ∧
+      (∀ d, SharedPool.OK ((OrderStorage.shared k).slots cfg.capacity) pool
+        ((out.items d).map Item.slot)) ∧
+      (∀ obs, History cfg s xs obs ↔ expected = obs) :=
+  shared_blocks_refine r uses batch fits
+
+example {k : Nat} (ok : p.OK cfg) (uses : p.storage = .shared k)
+    (batch : Batch) (fits : ∀ c ∈ xs, Fits cfg c) :
+    let flat := {p with storage := OrderStorage.flat}
+    let expected := run cfg empty xs
+    ∃ a z, applyReady cfg (.init p cfg) batch xs = ⟨expected.2, some a⟩ ∧
+      applyReady cfg (.init flat cfg) batch xs = ⟨expected.2, some z⟩ ∧
+      Rep cfg a expected.1 ∧ Rep cfg z expected.1 ∧
+      a.orders.size = z.orders.size ∧ (∀ d, a.best d = z.best d) ∧
+      (∀ id, Impl.find cfg a id = Impl.find cfg z id) ∧
+      a.visit = z.visit ∧ Impl.snapshot cfg a = Impl.snapshot cfg z :=
+  shared_flat_equivalent ok uses batch fits
 
 example (r : Rep cfg b s) : Observes cfg b s := observe_rep r
 
@@ -215,7 +266,7 @@ example (r : Rep cfg b s) (valid : q.OK cfg) (a z : Batch)
     ∃ src snap dst uninterrupted out,
       applyReady cfg b a pre = ⟨first.2, some src⟩ ∧
       Rep cfg src first.1 ∧ Impl.snapshot cfg src = some snap ∧
-      Storage.restore cfg (.init q cfg.priceWidth) snap = some (.none, dst) ∧
+      Storage.restore cfg (.init q cfg) snap = some (.none, dst) ∧
       Rep cfg dst first.1 ∧
       applyReady cfg src a spans.flatten = ⟨last.2, some uninterrupted⟩ ∧
       series cfg dst z spans = ⟨last.2, some out⟩ ∧
@@ -248,6 +299,23 @@ run_cmd do
     ``Mazesoba.Words.remaining_le, ``Mazesoba.Words.decode_run, ``Mazesoba.Words.encoded_run,
     ``Mazesoba.Words.widths_agree, ``Mazesoba.Words.cross_width_restore,
     ``Mazesoba.checkpoint_history,
+    ``Mazesoba.Storage.OrderStorage.bounds, ``Mazesoba.Storage.Policy.OK.storage,
+    ``Mazesoba.Storage.shared_bounds, ``Mazesoba.Storage.Blocks.valid_bit,
+    ``Mazesoba.Storage.Blocks.Mask.byte, ``Mazesoba.Storage.Blocks.Mask.first_set,
+    ``Mazesoba.Storage.Blocks.Mask.take, ``Mazesoba.Storage.Blocks.Mask.open_block,
+    ``Mazesoba.Storage.Blocks.Mask.release, ``Mazesoba.Storage.Blocks.Arena.Tracks.best,
+    ``Mazesoba.Storage.Blocks.Arena.Tracks.write, ``Mazesoba.Storage.Blocks.Arena.OK.live,
+    ``Mazesoba.Storage.Blocks.Arena.OK.stack_safe, ``Mazesoba.Storage.Blocks.Arena.take_ok,
+    ``Mazesoba.Storage.Blocks.Arena.start_ok, ``Mazesoba.Storage.Blocks.Arena.release_ok,
+    ``Mazesoba.Storage.Blocks.Arena.borrow_ok, ``Mazesoba.Storage.Blocks.Arena.acquire_ok,
+    ``Mazesoba.Storage.Blocks.Arena.same_block, ``Mazesoba.Storage.SharedPool.clear_ok,
+    ``Mazesoba.Storage.SharedPool.reset_ok, ``Mazesoba.Storage.SharedPool.OK.sole_vacancy,
+    ``Mazesoba.Storage.SharedPool.OK.live_iff, ``Mazesoba.Storage.SharedPool.acquire_ok,
+    ``Mazesoba.Storage.SharedPool.release_ok, ``Mazesoba.Storage.OrderPool.init_ok,
+    ``Mazesoba.Storage.OrderPool.OK.safe, ``Mazesoba.Storage.OrderPool.acquire_ok,
+    ``Mazesoba.Storage.OrderPool.release_ok, ``Mazesoba.Storage.order_tail_live,
+    ``Mazesoba.Storage.Rep.shared_layout, ``Mazesoba.Storage.shared_blocks_refine,
+    ``Mazesoba.Storage.shared_flat_equivalent,
     ``Mazesoba.Storage.Pool.clear_ok, ``Mazesoba.Storage.Pool.OK.live_iff,
     ``Mazesoba.Storage.Pool.OK.safe, ``Mazesoba.Storage.Pool.acquire_ok,
     ``Mazesoba.Storage.Pool.release_ok, ``Mazesoba.Storage.Chain.walk,

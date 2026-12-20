@@ -9,11 +9,9 @@
 
 ## Order storage
 
-- [ ] Evaluate fixed-size order blocks allocated on demand per price level.
-  Start with eight orders per block from a preallocated pool. Preserve FIFO
-  order when reusing slots freed by cancellations. Compare cache misses,
-  throughput, P99.9 latency and unused capacity against the current order
-  pool for consecutive fills at one price and random cancellations by ID.
+- [x] [Evaluate eight-order blocks allocated on demand per price level](docs/order-blocks.md).
+  Compare shared and exclusive blocks with the flat pool for same-price
+  fills, random cancellations and turnover. Check FIFO after slot reuse.
 
 ## Lean verification
 

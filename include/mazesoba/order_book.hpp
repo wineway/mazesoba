@@ -2,6 +2,7 @@
 
 #include <mazesoba/detail/grouped_id_index.hpp>
 #include <mazesoba/detail/id_index.hpp>
+#include <mazesoba/detail/order_blocks.hpp>
 #include <mazesoba/detail/price_index.hpp>
 #include <mazesoba/detail/ready.hpp>
 #include <mazesoba/types.hpp>
@@ -37,11 +38,13 @@ template <unsigned PricePrecision, unsigned QuantityPrecision,
           representation PriceRep = std::uint64_t, representation QuantityRep = std::uint64_t,
           bool UseHybrid = true, tree_kind Tree = tree_kind::bplus,
           id_index_kind IdIndex = id_index_kind::linear, tree_options Options = tree_options{},
-          maker_lookup Maker = maker_lookup::by_id>
+          maker_lookup Maker = maker_lookup::by_id, order_storage Storage = default_order_storage>
     requires(PricePrecision <= std::numeric_limits<PriceRep>::digits10 &&
              QuantityPrecision <= std::numeric_limits<QuantityRep>::digits10 &&
              (Tree == tree_kind::bplus || Tree == tree_kind::btree) &&
              (IdIndex == id_index_kind::linear || IdIndex == id_index_kind::grouped) &&
+             (Storage == order_storage::flat || Storage == order_storage::shared_blocks ||
+              Storage == order_storage::exclusive_blocks) &&
              (Maker == maker_lookup::by_id ||
               (IdIndex == id_index_kind::grouped &&
                (Maker == maker_lookup::by_slot || Maker == maker_lookup::home_lane ||
@@ -57,6 +60,8 @@ public:
     static constexpr id_index_kind id_policy = IdIndex;
     static constexpr tree_options node_policy = Options;
     static constexpr maker_lookup maker_policy = Maker;
+    static constexpr order_storage storage_policy = Storage;
+    static constexpr std::size_t order_node_bytes = sizeof(QuantityRep) + 24;
 
     using typename types::apply_result;
     using typename types::command;
@@ -77,7 +82,15 @@ public:
     order_book& operator=(order_book&&) = delete;
 
     [[nodiscard]] index size() const noexcept { return orders_.size(); }
-    [[nodiscard]] index capacity() const noexcept { return orders_.capacity(); }
+    // One level per possible live order, even with extra physical order slots.
+    [[nodiscard]] index capacity() const noexcept { return levels_.capacity(); }
+    // Usable physical slots, excluding padding in a short final block.
+    [[nodiscard]] index order_slots() const noexcept {
+        if constexpr (Storage == order_storage::exclusive_blocks) {
+            return orders_.capacity() * order_pool::width;
+        }
+        return orders_.capacity();
+    }
     [[nodiscard]] bool empty() const noexcept { return size() == 0; }
 
     [[nodiscard]] std::optional<price> best_bid() const noexcept { return bid_.value(); }
@@ -276,7 +289,11 @@ private:
         side direction;
         [[no_unique_address]] detail::maker_hint<Maker> hint{};
     };
-    static_assert(sizeof(order_node) == sizeof(QuantityRep) + 24);
+    static_assert(sizeof(order_node) == order_node_bytes);
+
+    using order_pool = std::conditional_t<
+        Storage == order_storage::flat, detail::pool<order_node, &order_node::next>,
+        detail::order_blocks<order_node, Storage == order_storage::shared_blocks>>;
 
     struct price_level {
         stored<price> limit;
@@ -297,6 +314,7 @@ private:
 
     struct checked_config {
         index max_orders;
+        index order_slots;
         PriceRep start;
         index width;
     };
@@ -304,6 +322,23 @@ private:
     [[gnu::cold]] static checked_config validate(config c, std::pmr::memory_resource* resource) {
         if (!resource || !c.max_orders || c.max_orders > none || c.dense_width > none) {
             throw std::invalid_argument("invalid order book capacity, width or memory resource");
+        }
+        const auto max_orders = static_cast<index>(c.max_orders);
+        auto slots = max_orders;
+        if constexpr (Storage == order_storage::shared_blocks) {
+            if (c.order_slots && (c.order_slots < max_orders || c.order_slots > none)) {
+                throw std::invalid_argument(
+                    "order_slots must be between max_orders and UINT32_MAX");
+            }
+            slots = c.order_slots ? static_cast<index>(c.order_slots)
+                                  : detail::default_shared_slots(max_orders);
+        } else if (c.order_slots) {
+            throw std::invalid_argument("order_slots requires shared blocks");
+        }
+        if constexpr (Storage == order_storage::exclusive_blocks) {
+            if (c.max_orders > none / order_pool::width) {
+                throw std::invalid_argument("exclusive blocks exceed the order slot range");
+            }
         }
         if constexpr (!UseHybrid) {
             if (c.dense_start.value || c.dense_width) {
@@ -314,14 +349,13 @@ private:
             c.dense_width - 1 > std::numeric_limits<PriceRep>::max() - c.dense_start.value) {
             throw std::invalid_argument("dense price range overflows price representation");
         }
-        return {static_cast<index>(c.max_orders), c.dense_start.value,
-                static_cast<index>(c.dense_width)};
+        return {max_orders, slots, c.dense_start.value, static_cast<index>(c.dense_width)};
     }
 
     struct validated_tag {};
 
     order_book(checked_config c, std::pmr::memory_resource* resource, validated_tag)
-        : orders_(c.max_orders, resource), levels_(c.max_orders, resource),
+        : orders_(c.order_slots, resource), levels_(c.max_orders, resource),
           ids_(c.max_orders, resource), prices_(c.max_orders, c.start, c.width, resource) {}
 
     [[gnu::cold]] snapshot_error rollback(snapshot_error why) noexcept {
@@ -442,6 +476,14 @@ private:
         return {status::accepted, {order.amount.value - remaining.value}, remaining};
     }
 
+    index acquire_order(index tail) noexcept {
+        if constexpr (Storage == order_storage::flat) {
+            return orders_.acquire();
+        } else {
+            return orders_.acquire(tail);
+        }
+    }
+
     template <side Side>
     void rest(const limit_order& order, quantity remaining, detail::id_location where) noexcept {
         auto& current = best<Side>();
@@ -457,7 +499,7 @@ private:
                                   ? current.level
                                   : prices_.template get_or_insert<Side>(order.limit.value, create);
         auto& level = levels_[level_id];
-        const auto slot = orders_.acquire();
+        const auto slot = acquire_order(level.tail);
         orders_[slot] = {remaining, order.id, level_id, level.tail, none, Side};
         if (level.tail != none) {
             orders_[level.tail].next = slot;
@@ -503,7 +545,7 @@ private:
     }
 
     top bid_, ask_;
-    detail::pool<order_node, &order_node::next> orders_;
+    order_pool orders_;
     detail::pool<price_level, &price_level::head> levels_;
     std::conditional_t<IdIndex == id_index_kind::linear, detail::id_index,
                        detail::grouped_id_index<>>

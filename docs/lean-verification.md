@@ -55,8 +55,8 @@ cmake --build --preset native --target verify_lean
 ```
 
 The [audit](../lean/Audit.lean) checks that the root imports every library
-module, requires 269 named theorems and type-checks 34 central statements.
-It prints the assumptions of 30 representative theorems and checks
+module, requires 302 named theorems and type-checks 41 central statements.
+It prints the assumptions of 34 representative theorems and checks
 transitive dependencies throughout the library. The only permitted axioms
 are `propext`, `Classical.choice` and `Quot.sound`. A missing theorem, an
 extra axiom, a placeholder proof or a proof relying on native evaluation

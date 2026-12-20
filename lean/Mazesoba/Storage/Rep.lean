@@ -1,6 +1,7 @@
 import Mazesoba.Storage.IdState
 import Mazesoba.Storage.Fifo
 import Mazesoba.Storage.NodePool
+import Mazesoba.Storage.OrderPool
 import Mazesoba.Storage.PriceEdit
 import Mazesoba.Proofs.Milestone
 
@@ -40,7 +41,7 @@ structure View {p : Policy} {w : Width} (d : Side) (a : Lane p w) (xs : List Ord
 structure Impl (p : Policy) (w : Width) where
   bid : Lane p w
   ask : Lane p w
-  orders : Pool
+  orders : OrderPool
   levels : Pool
   ids : Id.Table
   fields : Id.Fields
@@ -56,7 +57,7 @@ def lane (b : Impl p w) : Side → Lane p w
   | .buy => b.bid
   | .sell => b.ask
 
-def combine (d : Side) (a other : Lane p w) (orders levels : Pool) (ids : Id.Table)
+def combine (d : Side) (a other : Lane p w) (orders : OrderPool) (levels : Pool) (ids : Id.Table)
     (fields : Id.Fields) (arena : Arena.State) : Impl p w :=
   match d with
   | .buy => ⟨a, other, orders, levels, ids, fields, arena⟩
@@ -69,14 +70,14 @@ def trees (b : Impl p w) := b.bid.index.trees ++ b.ask.index.trees
 def checked (cfg : Config) (b : Impl p cfg.priceWidth) :=
   if Arena.used b.trees + 2 ≤ p.capacity cfg.priceWidth cfg.capacity then some b else none
 
-def init (p : Policy) (w : Width) : Impl p w :=
-  let side : Lane p w := ⟨[], .blank p w, none, {}⟩
-  ⟨side, side, .clear, .clear, [], .clear, {}⟩
+def init (p : Policy) (cfg : Config) : Impl p cfg.priceWidth :=
+  let side : Lane p cfg.priceWidth := ⟨[], .blank p cfg.priceWidth, none, {}⟩
+  ⟨side, side, .init p.storage cfg.capacity, .clear, [], .clear, {}⟩
 
-@[simp] theorem lane_combine (d : Side) (a c : Lane p w) (os ls : Pool) (ids : Id.Table)
+@[simp] theorem lane_combine (d : Side) (a c : Lane p w) (os : OrderPool) (ls : Pool) (ids : Id.Table)
     (fields : Id.Fields) (arena : Arena.State) : (combine d a c os ls ids fields arena).lane d = a := by cases d <;> rfl
 
-@[simp] theorem other_combine (d : Side) (a c : Lane p w) (os ls : Pool) (ids : Id.Table)
+@[simp] theorem other_combine (d : Side) (a c : Lane p w) (os : OrderPool) (ls : Pool) (ids : Id.Table)
     (fields : Id.Fields) (arena : Arena.State) : (combine d a c os ls ids fields arena).lane d.flip = c := by cases d <;> rfl
 
 end Impl
@@ -96,7 +97,7 @@ structure Rep (cfg : Config) {p : Policy} (b : Impl p cfg.priceWidth) (s : Book)
   policy : p.OK cfg
   wf : WF cfg s
   lane : ∀ d, View d (b.lane d) (s.side d)
-  orders : ∀ d, Pool.OK cfg.capacity b.orders ((b.items d).map Item.slot)
+  orders : ∀ d, OrderPool.OK p.storage cfg.capacity b.orders ((b.items d).map Item.slot)
   levels : ∀ d, Pool.OK cfg.capacity b.levels ((b.rows d).map Row.slot)
   ids : Id.OK p.ids cfg.capacity b.ids
   arena : Arena.State.OK (p.capacity cfg.priceWidth cfg.capacity) b.arena b.nodeCount
@@ -109,11 +110,11 @@ structure Rep (cfg : Config) {p : Policy} (b : Impl p cfg.priceWidth) (s : Book)
 @[simp] theorem opp_side (d : Side) (xs ys : List Order) :
     (orient d xs ys).side d.flip = ys := by cases d <;> rfl
 
-theorem assemble {a c : Lane p cfg.priceWidth} {os ls : Pool} {ids : Id.Table}
+theorem assemble {a c : Lane p cfg.priceWidth} {os : OrderPool} {ls : Pool} {ids : Id.Table}
     {fields : Id.Fields} {arena : Arena.State}
     (policy : p.OK cfg) (wf : WF cfg s)
     (front : View d a (s.side d)) (back : View d.flip c (s.side d.flip))
-    (orders : Pool.OK cfg.capacity os ((a.items ++ c.items).map Item.slot))
+    (orders : OrderPool.OK p.storage cfg.capacity os ((a.items ++ c.items).map Item.slot))
     (levels : Pool.OK cfg.capacity ls ((a.index.rows ++ c.index.rows).map Row.slot))
     (index : Id.OK p.ids cfg.capacity ids)
     (funded : Arena.State.OK (p.capacity cfg.priceWidth cfg.capacity) arena
@@ -132,18 +133,18 @@ theorem assemble {a c : Lane p cfg.priceWidth} {os ls : Pool} {ids : Id.Table}
   cases d <;> constructor
   all_goals first | assumption | (intro e; cases e <;> assumption)
 
-theorem init_rep (policy : p.OK cfg) : Rep cfg (Impl.init p cfg.priceWidth) empty := by
+theorem init_rep (policy : p.OK cfg) : Rep cfg (Impl.init p cfg) empty := by
   constructor
   · exact policy
   · exact empty_wf cfg
   · intro d
     cases d <;> exact ⟨rfl, Index.blank_ok .., by intro; rfl, rfl, by intro row mem; contradiction⟩
   · intro d
-    cases d <;> exact Pool.clear_ok _
+    cases d <;> exact OrderPool.init_ok _ _
   · intro d
     cases d <;> exact Pool.clear_ok _
   · exact Id.OK.empty ..
-  · have empty : (Impl.init p cfg.priceWidth).nodeCount = 0 := by
+  · have empty : (Impl.init p cfg).nodeCount = 0 := by
       cases h : p.hybrid <;>
         simp [Impl.nodeCount, Impl.trees, Impl.init, Index.blank, Index.trees, h, Arena.used,
           Sparse.blank, Tree.Root.blank, Tree.Root.nodes, Tree.Root.size, Tree.span_leaf]
@@ -257,10 +258,10 @@ theorem queue_unique (r : Rep cfg b s) (d : Side) (key : Nat) :
   (r.lane_slots d).sublist (List.filter_sublist.map _)
 
 theorem no_dangling {x : Item} (r : Rep cfg b s) (live : x ∈ (b.lane d).items) :
-    b.orders.live x.slot ∧ x.slot < cfg.capacity ∧ x.slot < sentinel := by
+    b.orders.live x.slot ∧ x.slot < p.storage.slots cfg.capacity ∧ x.slot < sentinel := by
   have mem : x.slot ∈ (b.items d).map Item.slot := List.mem_map_of_mem
     (List.mem_append_left _ live)
-  exact ⟨(r.orders d).live_iff.mpr mem, (r.orders d).safe (Nat.le_sub_one_of_lt r.cfgOK.2.2.2) mem⟩
+  exact ⟨(r.orders d).live_iff.mpr mem, (r.orders d).safe r.policy.storage.2 mem⟩
 
 theorem level_safe {x : Row} (r : Rep cfg b s) (live : x ∈ (b.lane d).index.rows) :
     b.levels.live x.slot ∧ x.slot < cfg.capacity ∧ x.slot < sentinel := by

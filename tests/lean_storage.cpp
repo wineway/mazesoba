@@ -4,6 +4,7 @@
 #include <mazesoba/detail/btree.hpp>
 #include <mazesoba/detail/grouped_id_index.hpp>
 #include <mazesoba/detail/id_index.hpp>
+#include <mazesoba/detail/order_blocks.hpp>
 #include <mazesoba/types.hpp>
 
 #include <algorithm>
@@ -17,6 +18,7 @@
 #include <set>
 #include <string_view>
 #include <type_traits>
+#include <vector>
 
 // Test-only observations below the order book API. Exact bucket numbers and
 // live node counts catch representation drift before a public result changes.
@@ -191,6 +193,62 @@ void id_log(std::ostream& out) {
         probe('Q', id);
 }
 
+// Compare physical slot numbers as well as the logical book. The only node
+// field used by the allocator is the link inside a reclaimed block.
+void order_log(std::ostream& out, u32 n, u32 requested) {
+    struct node {
+        u32 next;
+        u32 padding[7];
+    };
+    const auto slots = requested ? requested : detail::default_shared_slots(n);
+    detail::order_blocks<node, true> pool(slots, std::pmr::get_default_resource());
+    out << "O " << n << ' ' << requested << ' ' << pool.capacity() << '\n';
+    std::vector<bool> live(slots);
+    auto add = [&](u32 tail) {
+        CHECK(pool.size() < n && (tail == detail::none || (tail < slots && live[tail])));
+        const auto slot = pool.acquire(tail);
+        CHECK(slot < slots && !live[slot]);
+        live[slot] = true;
+        out << "A " << tail << ' ' << slot << ' ' << pool.size() << '\n';
+        return slot;
+    };
+    auto drop = [&](u32 slot) {
+        CHECK(slot < slots && live[slot]);
+        live[slot] = false;
+        pool.release(slot);
+        out << "F " << slot << ' ' << pool.size() << '\n';
+    };
+    // Distinct prices force the bitmap fallback. In a compact pool, first
+    // consume the sole deferred vacancy, then flush one by removing twice.
+    std::vector<u32> orders(n);
+    for (auto& x : orders)
+        x = add(detail::none);
+    drop(orders[0]);
+    orders[0] = add(detail::none);
+    for (auto x : orders)
+        drop(x);
+
+    // Reopen the empty blocks in stack order, then punch holes and reuse
+    // them through live tail hints, including a short final block.
+    for (u32 i = 0; i < n; ++i)
+        orders[i] = add(i % 8 ? orders[i - 1] : detail::none);
+    for (u32 i = 1; i < n; i += 2)
+        drop(orders[i]);
+    for (u32 i = 1; i < n; i += 2)
+        orders[i] = add(orders[i - 1]);
+
+    // Leave a vacancy across clear. Reopening must ignore old mask bytes.
+    drop(orders[0]);
+    pool.clear();
+    std::fill(live.begin(), live.end(), false);
+    out << "C " << pool.size() << '\n';
+    for (auto& x : orders)
+        x = add(detail::none);
+    for (auto i = n; i > 0; --i)
+        drop(orders[i - 1]);
+    CHECK(pool.size() == 0 && std::none_of(live.begin(), live.end(), [](bool x) { return x; }));
+}
+
 void bitmap_log(std::ostream& out, u32 width) {
     detail::bitmap bits(width, std::pmr::get_default_resource());
     std::set<u32> live;
@@ -243,6 +301,12 @@ int main(int argc, char** argv) {
     id_log<true>(file);
     for (u32 width : {0U, 1U, 63U, 64U, 65U, 4096U, 4097U, 262145U, 16777217U})
         bitmap_log(file, width);
+    for (u32 n : {1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U, 9U, 15U, 16U, 17U, 511U, 512U, 513U, 32777U})
+        order_log(file, n, n);
+    for (u32 n : {4U, 35U, 513U})
+        order_log(file, n, 0);
+    order_log(file, 35, 36);
+    order_log(file, 35, 79);
     file.close();
     CHECK(file);
 }

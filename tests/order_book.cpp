@@ -38,6 +38,8 @@ using default_book = order_book<2, 3>;
 using pure_book = order_book<2, 3, u64, u64, false>;
 using grouped_book = order_book<2, 3, u64, u64, true, tree_kind::bplus, id_index_kind::grouped>;
 static_assert(default_book::id_policy == id_index_kind::linear);
+static_assert(default_book::storage_policy == order_storage::shared_blocks);
+static_assert(pure_book::storage_policy == order_storage::shared_blocks);
 static_assert(grouped_book::id_policy == id_index_kind::grouped);
 static_assert(std::same_as<grouped_book::command, default_book::command>);
 static_assert(std::same_as<grouped_book::snapshot, default_book::snapshot>);
@@ -318,7 +320,8 @@ void displaced_residual() {
     using candidate = order_book<2, 3, u64, Quantity, true, tree_kind::bplus,
                                  id_index_kind::grouped, tree_options{}, Maker>;
     candidate book({48});
-    CHECK(book.memory().orders == 48 * (sizeof(Quantity) + 24));
+    static_assert(candidate::order_node_bytes == sizeof(Quantity) + 24);
+    CHECK(book.order_slots() == 120);
     // All IDs probe the last of eight groups first. The taker reserves a
     // lane three groups away, then empties every group it probed through.
     std::array<order_id, 37> keys{};

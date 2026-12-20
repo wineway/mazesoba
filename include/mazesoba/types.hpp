@@ -42,6 +42,10 @@ enum class id_index_kind : std::uint8_t { linear, grouped };
 
 enum class maker_lookup : std::uint8_t { by_id, by_slot, home_lane, bucket };
 
+enum class order_storage : std::uint8_t { flat, shared_blocks, exclusive_blocks };
+
+inline constexpr auto default_order_storage = order_storage::shared_blocks;
+
 enum class hash_mode : std::uint8_t { scalar, simd };
 
 enum class prefetch_schedule : std::uint8_t { block, staggered };
@@ -112,6 +116,8 @@ struct book_types {
         std::size_t max_orders;
         price dense_start{};
         std::size_t dense_width{};
+        // Shared blocks only. Zero reserves ceil(2.5 * max_orders), capped at UINT32_MAX.
+        std::size_t order_slots{};
     };
 
     struct limit_order {

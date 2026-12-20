@@ -58,7 +58,7 @@ def loadEntries (cfg : Config) (b : Impl p cfg.priceWidth) (prev : Option Entry)
   | e :: es =>
     match loadEntry cfg b prev e with
     | none => none
-    | some (.error err) => some (err, .init p cfg.priceWidth)
+    | some (.error err) => some (err, .init p cfg)
     | some (.ok next) => loadEntries cfg next (some e) es
 
 /-- Every successful prefix has room for its next entry. The first failing
@@ -67,7 +67,7 @@ theorem load_entries_ok (r : Rep cfg b s) (es : List Entry)
     (room : s.size + es.length ≤ cfg.capacity) :
     match scan cfg s es with
     | .error err =>
-      loadEntries cfg b s.entries.getLast? es = some (err, .init p cfg.priceWidth)
+      loadEntries cfg b s.entries.getLast? es = some (err, .init p cfg)
     | .ok next =>
       ∃ out, loadEntries cfg b s.entries.getLast? es = some (.none, out) ∧ Rep cfg out next := by
   induction es generalizing b s with
@@ -139,7 +139,7 @@ theorem restore_unchanged (r : Rep cfg b s) (snap : Snapshot)
 
 theorem migrate {q : Policy} (r : Rep cfg b s) (valid : q.OK cfg) :
     ∃ snap out, Impl.snapshot cfg b = some snap ∧
-      restore cfg (.init q cfg.priceWidth) snap = some (.none, out) ∧ Rep cfg out s := by
+      restore cfg (.init q cfg) snap = some (.none, out) ∧ Rep cfg out s := by
   obtain ⟨out, he, post⟩ := restore_refines (init_rep valid) (capture cfg s)
   rw [restore_capture r.wf] at he post
   exact ⟨_, out, (observe_rep r).capture, he, post⟩

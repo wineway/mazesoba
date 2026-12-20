@@ -2,8 +2,8 @@
 
 These measurements describe the [d122856 baseline](https://github.com/wineway/mazesoba/tree/d122856d813b89b593b311f335ff0a0353e73e10)
 before the [best-price, prefetch and grouped-ID changes](index-performance.md).
-The current benchmark accepts
-`--ids=linear|grouped` and `--prefetch=0..511`. The defaults are linear and zero.
+These historical results used a flat order pool. The current benchmark defaults
+to [shared order blocks](order-blocks.md), linear IDs and zero prefetch distance.
 
 The [container comparison](containers.md) measures individual indexes against
 Boost, Abseil and Folly. The measurements below cover the native order book
@@ -251,10 +251,14 @@ Run `mazesoba_bench --help` for options.
 
 ### Order book inputs and timing
 
-- `--orders` sets the maximum live order count and must be at least 4096. The timed command
-  count, `--ops`, must be a positive multiple of 512. Each run fills the book and warms up
-  with 8192 commands from the chosen workload. The generator uses the fixed seed
-  `0x6d617a65` and prepares the command stream in advance.
+- `--orders` sets the maximum live order count. Generated workloads target this many
+  live orders by default. Set `--live` between 4096 and `--orders` to reduce the population
+  while keeping the same indexes. The timed command count, `--ops`, must be a positive
+  multiple of 512. Each run warms up with 8192 commands from the chosen workload.
+  The generator uses the fixed seed `0x6d617a65` and prepares the command stream in advance.
+- `--order-slots` sets the usable slot count in the shared pool. Omitting it or specifying
+  zero reserves `ceil(2.5 * orders)` slots, capped at `2^32 - 1`. An explicit value must
+  be at least `--orders`. The CSV records the effective count in `order_slots`.
 - `--hit` is the percentage probability that a passive order draws a price uniformly from
   the central 8192 integer prices. Other orders draw from the outer range of `2^20` prices
   on their side. The array width `--width` defaults to 8192 and the range is centered on
@@ -276,8 +280,8 @@ Run `mazesoba_bench --help` for options.
 - Hardware counters run only during throughput batches. They include clock reads at batch
   boundaries and exclude setup and cleanup commands. Divide the CSV totals by `ops` to get
   counts per command. The memory columns `order_bytes` and `level_bytes` give sizes per
-  node. The remaining memory columns give the bytes reserved by each index and the book
-  as a whole.
+  node. `order_pool_bytes` includes order storage metadata and padding. The remaining
+  memory columns give the bytes reserved by each index and the book as a whole.
 
 | Workload | Timed operations |
 |---|---|
@@ -287,12 +291,19 @@ Run `mazesoba_bench --help` for options.
 | `partial` | Fill one unit of the same 513-unit ask 512 times, then cancel its remainder. |
 | `fill` | Post one unit at each of 512 consecutive ask prices. Each of 512 buys consumes one level. |
 | `sweep` | Post one unit at each of 4096 consecutive ask prices. Each of 512 buys consumes eight levels. |
+| `fifo` | Interleave eight rounds of makers across prices. Each taker consumes eight orders at one price. |
+| `fifo-churn` | Run `fifo` after replacing every initial maker once in random cancellation order before warm-up. |
 
-The last three workloads place the remaining bids at lower prices before the first batch.
-Before each batch, they fill the book to capacity with asks at consecutive prices starting
+The `partial`, `fill` and `sweep` workloads place the remaining bids at lower prices before
+the first batch. Before each batch, they reach the target population with asks starting
 at the center. At width 8192, all these asks lie in the dense range. With
 `--workload=sweep --width=4104`, the command that crosses the upper boundary in each batch
 consumes four dense and four sparse levels.
+
+Use `--maker=bid` for the other direction. The FIFO workloads ignore `--hit` and
+replenish behind the remaining levels outside the timer. The
+[order block study](order-blocks.md) compares both FIFO workloads with random
+cancellations and explains `--order-slots` for the shared block profile.
 
 ### Standalone tree inputs and timing
 

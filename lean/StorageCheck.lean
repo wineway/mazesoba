@@ -131,11 +131,38 @@ def bitmapStep (width : Nat) (xs : List Nat) (image : Bitmap.Image) (fields : Li
           (next.pop d width i).getD sentinel = expected do throw "bitmap pop mismatch"
   return (out, next)
 
+/-- Replay C++ allocator decisions without using its reported slot as the
+allocation input. The tail and previously maintained masks determine it. -/
+def orderStep (n : Nat) (p : SharedPool) (fields : List String) : Check SharedPool := do
+  match fields with
+  | ["A", hint, slot, count] =>
+    let t ← number hint
+    let tail := if t = sentinel then none else some t
+    unless p.count < n && (t == sentinel || p.live t) do throw "invalid order tail or size"
+    let some (x, out) := p.acquire tail | throw "order allocation fault"
+    unless x = (← number slot) do throw "order slot mismatch"
+    unless x < p.limit && !p.live x && out.live x do throw "allocated slot was unavailable"
+    unless out.count = (← number count) do throw "order count mismatch"
+    return out
+  | ["F", slot, count] =>
+    let x ← number slot
+    let some out := p.release x | throw "order release fault"
+    unless !out.live x && out.count == (← number count) do throw "order release mismatch"
+    return out
+  | ["C", count] =>
+    let out := p.reset
+    unless out.count == (← number count) && out.vacancy.isNone && out.arena.unused == 0 &&
+        out.arena.empty.isEmpty && (out.arena.bits.best .sell (Blocks.width out.limit)).isNone do
+      throw "order reset mismatch"
+    return out
+  | _ => throw "malformed order operation"
+
 inductive Fixture where
   | start
   | tree (p : Policy) (w : Width) (z : Sparse p w) (cap : Nat) (arena : Arena.State)
       (deep splitHit : Bool)
   | ids (p : Policy) (n : Nat) (xs : Id.Table) (stored : Id.Fields)
+  | orders (n : Nat) (pool : SharedPool)
   | bits (width : Nat) (xs : List Nat) (image : Bitmap.Image)
 
 def finishCase (state : Fixture) : Check Unit := do
@@ -145,6 +172,7 @@ def finishCase (state : Fixture) : Check Unit := do
     unless deep && splitHit && z.rows.isEmpty && z.root.nodes == 0 && arena.pool.size == 0 do
       throw "missing multilevel tree, hit split or root contraction"
   | .ids _ _ xs _ => unless xs.isEmpty do throw "live IDs at end of case"
+  | .orders _ pool => unless pool.count = 0 do throw "live orders at end of case"
   | .bits _ xs _ => unless xs.isEmpty do throw "occupied bits at end of case"
 
 def advance (state : Fixture) (tokens : List String) : Check Fixture := do
@@ -170,6 +198,15 @@ def advance (state : Fixture) (tokens : List String) : Check Fixture := do
       | "grouped" => pure (IdPolicy.grouped Maker.bucket)
       | _ => throw "invalid ID policy"
     return .ids {ids, search := .neon} (← number capacity) [] .clear
+  | ["O", capacity, requested, slots] =>
+    finishCase state
+    let n ← number capacity
+    let k ← number requested
+    unless 0 < n && n ≤ sentinel && (k == 0 || (n ≤ k && k ≤ sentinel)) do
+      throw "invalid order budget"
+    let .shared pool := OrderPool.init (.shared k) n | throw "missing shared pool"
+    unless pool.limit = (← number slots) do throw "order budget mismatch"
+    return .orders n pool
   | ["B", width] =>
     finishCase state
     return .bits (← number width) [] {}
@@ -203,6 +240,7 @@ def advance (state : Fixture) (tokens : List String) : Check Fixture := do
         for g in [:p.ids.groups n] do
           unless next.count g = Id.overflow p.ids n out g do throw "group counter mismatch"
       return .ids p n out next
+    | .orders n pool => return .orders n (← orderStep n pool tokens)
     | .bits width xs image =>
       let (out, next) ← bitmapStep width xs image tokens
       return .bits width out next

@@ -126,7 +126,7 @@ structure Session where
 
 def beginCase (cfg : Config) (restoring : Bool) : Session :=
   let p := layout cfg restoring
-  ⟨cfg, p, empty, .init p cfg.priceWidth⟩
+  ⟨cfg, p, empty, .init p cfg⟩
 
 def checked (s : Session) (next : Book) (out : Storage.Impl s.policy s.cfg.priceWidth)
     (ids : List Nat) : Except String Session := do

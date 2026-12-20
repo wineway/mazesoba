@@ -13,8 +13,9 @@ the bounded-integer model.
 [`cross_policy_restart`](../lean/Mazesoba/Storage/History.lean) starts
 from any represented book. Choose a prefix, a checkpoint at its end and any
 list of subsequent ready spans. Either part can be empty. The source and
-destination may choose different dense windows, trees, ID indexes, maker
-lookups, search algorithms, hash modes and prefetch schedules.
+destination may choose different order pools, slot budgets, dense windows,
+trees, ID indexes, maker lookups, search algorithms, hash modes and prefetch
+schedules.
 
 1. The source executes the prefix and captures a logical snapshot. The
    empty destination loads it successfully and represents the same book.
@@ -29,10 +30,12 @@ lookups, search algorithms, hash modes and prefetch schedules.
    visits, header fields and the complete snapshot. `every_prefix` lets
    a caller stop and make these observations at any command boundary.
 
-[`default_book`](../lean/Mazesoba/Storage/History.lean) is a starting point
-for `order_book<2, 3>` with 64-bit fields, a hybrid B+ tree, linear IDs
-and scalar search and hashing. It derives its initial representation from
-the capacity and dense range, then handles any finite command sequence.
+[`default_book`](../lean/Mazesoba/Storage/History.lean) models 64-bit fields,
+a hybrid B+ tree, linear IDs, scalar search and hashing, and shared order
+blocks with an automatic slot budget. It derives the initial representation
+from the configuration and handles any finite command sequence.
+The [shared block proof](#shared-order-blocks) covers both the default
+and every valid explicit budget.
 
 ### Preconditions
 
@@ -42,6 +45,9 @@ the capacity and dense range, then handles any finite command sequence.
   start must fit the price field, the width must fit 32 bits and a nonempty
   interval must have a representable last price. Tree-only policies have
   zero start and width.
+- For logical capacity `N`, `.shared 0` uses
+  `S = min(ceil(5N / 2), 2^32 - 1)` usable slots. An explicit nonzero
+  `.shared S` requires `N ≤ S ≤ 2^32 - 1`. The `.flat` policy has `S = N`.
 - Both policies use the same logical configuration, including capacity,
   precisions and field widths. A different field width still fails the
   snapshot compatibility check. The width agreement theorem applies to
@@ -86,11 +92,48 @@ failure clears the partially loaded book. `restore_unchanged` proves
 logical identity on failure, allowing different free lists. `migrate`
 combines capture, target initialization and successful restore.
 
+### Shared order blocks
+
+[`shared_blocks_refine`](../lean/Mazesoba/Storage/SharedRefinement.lean)
+starts from **any represented state** and runs any finite log of commands
+that fit the configured field widths. It proves that the shared pool
+execution finishes without a model fault, emits exactly the logical events
+and preserves both the book representation and the allocator invariant.
+The theorem gives the unique legal history, including rejected orders.
+[`shared_flat_equivalent`](../lean/Mazesoba/Storage/SharedRefinement.lean)
+starts both policies empty. It proves equality of the event streams, sizes,
+best prices, ID lookups, ordered visits and snapshots. Their slot numbers
+can differ.
+
+For example, a book with capacity four gets ten usable slots by default.
+The first three arrivals at different noncrossing prices take slots 0, 8
+and 1. The second arrival opens a short block and the third borrows a
+lane. The [representation](../lean/Mazesoba/Storage/Rep.lean) bounds a
+live slot by `S`. It bounds the number of live orders and price levels by
+`N`. Both sides use one order pool. The ID table and snapshot header
+continue to use `N`.
+
+| Proof | Invariant or operation |
+|---|---|
+| [Budget and addressing](../lean/Mazesoba/Storage/SharedRefinement.lean) | `shared_bounds` covers the 64-bit rounding intermediates, the 32-bit sentinel and the final short block. `stack_safe` proves that the free stack terminates and its link slots are unoccupied. |
+| [Free masks](../lean/Mazesoba/Storage/BlockMask.lean) | Each bit denotes a usable, unreserved lane. The proof covers the byte bound, trailing-zero scan, clearing the lowest bit and setting a bit on release. Padding never becomes available. |
+| [Partial blocks](../lean/Mazesoba/Storage/BlockBitmap.lean) | Stored bitmap words describe exactly the nonempty blocks with free lanes. Edits propagate only on a change in membership. The executable model descends these words to select the lowest block number. |
+| [Block state](../lean/Mazesoba/Storage/BlockArena.lean) | The unused suffix, empty stack, partial blocks and full blocks remain consistent after opening, taking and releasing a lane. Stack entries are unique. |
+| [Allocation](../lean/Mazesoba/Storage/BlockAcquire.lean) | A free lane at the FIFO tail takes priority, then a recycled block, then a new block. If all blocks are in use and fewer than `S` lanes are occupied, `borrow_ok` proves the bitmap has a valid candidate. |
+| [Deferred vacancy](../lean/Mazesoba/Storage/SharedPool.lean) | The first release from a full pool leaves a single reserved lane outside the live set. `sole_vacancy` proves it is the only available address. The next insertion consumes it or a second release flushes it. Reset is safe with stale mask bytes. |
+| [Order pool](../lean/Mazesoba/Storage/OrderPool.lean) and [FIFO tail](../lean/Mazesoba/Storage/Rest.lean) | The allocation hint comes from the stored FIFO. Every successful insert gets a fresh slot. Only FIFO links determine execution order. Arbitrary cancellation and maker removal use the same [release path](../lean/Mazesoba/Storage/Remove.lean). |
+
+The original single-step, recovery and history theorems now use this
+representation through `OrderPool.OK`. The [audit](../lean/Audit.lean)
+pins the default policy, the budget expression and the two refinement
+statements. See the [C++ placement tests](#differential-evidence) for
+the implementation comparison.
+
 ### Storage invariants
 
 | Component | What the representation and operation proofs establish |
 |---|---|
-| [Pools](../lean/Mazesoba/Storage/Pool.lean) and [FIFO](../lean/Mazesoba/Storage/Fifo.lean) | The live, free and unused slots partition each pool. Live slots exclude the sentinel. Stored head, tail, predecessor and successor links describe a unique acyclic queue. Appending and arbitrary unlink preserve both directions. [Queue walks](../lean/Mazesoba/Storage/Queues.lean) read the links for capture. |
+| [Flat and level pools](../lean/Mazesoba/Storage/Pool.lean) and [FIFO](../lean/Mazesoba/Storage/Fifo.lean) | The live, free and unused slots partition each pool. Live slots exclude the sentinel. Stored head, tail, predecessor and successor links describe a unique acyclic queue. Appending and arbitrary unlink preserve both directions. [Queue walks](../lean/Mazesoba/Storage/Queues.lean) read the links for capture. |
 | [Level creation](../lean/Mazesoba/Storage/Create.lean), [rest](../lean/Mazesoba/Storage/Rest.lean) and [removal](../lean/Mazesoba/Storage/Remove.lean) | Each price has one nonempty queue and each order has one live slot. The existing-best shortcut preserves the cache. A non-best hit may change tree shape. Reusing a level starts a new queue. Removal releases an empty level and selects the next best when needed. |
 | [ID probing](../lean/Mazesoba/Storage/Probe.lean) and [linear erase](../lean/Mazesoba/Storage/Linear.lean) | Full IDs distinguish colliding keys. Modular distance and a bounded probe handle wraparound and prove termination. Backward shifts preserve reachability. A table with more than `2^32` positions uses the full hash to recover the home position. |
 | [Grouped counters](../lean/Mazesoba/Storage/Counters.lean) and [maker hints](../lean/Mazesoba/Storage/Fields.lean) | The count at a group equals the number of live probe paths crossing it. Increment and decrement maintain this equality without overflow or underflow. A hole can precede a duplicate. [Stored-field lookup](../lean/Mazesoba/Storage/IdState.lean) agrees with full lookup for live makers under `by_id`, `by_slot`, `home_lane` and `bucket`. Three-byte bucket hints fall back above `2^20` groups. |
@@ -170,6 +213,11 @@ with direct execution on the flattened spans.
 These theorems apply to Lean definitions. Several choices keep them
 independent of physical addresses.
 
+- The order pool represents free-mask bytes by a sparse map and the
+  empty-block chain by its ordered list of block numbers. Lean checks the
+  abstract links and their disjointness from live slots. The C++ layout of
+  reused fields, object lifetimes and PMR allocations remain outside the
+  proof. The optional exclusive block policy has C++ tests only.
 - The price index uses ordered occupied cells, implicit vacant cells and
   a sparse map of bitmap words. ID cells record addresses and live
   bindings. Tags and home positions are projections of the keys. Overflow
@@ -205,33 +253,44 @@ linked snapshot walk, pool counts, cached best prices, both ends of each
 index and requested IDs. Each ready span runs all 16 combinations of two
 hash modes, four lane targets and two hint schedules.
 
-[Policy checks](../lean/PolicyCheck.lean) run another 320 restarts entirely
-in Lean. Four field width pairs, two trees, two window policies, five ID
-choices and four search targets vary independently. Sixteen colliding
+[Policy checks](../lean/PolicyCheck.lean) run 1,600 restarts entirely in
+Lean. Five order storage migrations each cover four field width pairs,
+two trees, two window policies, five ID choices and four search targets.
+They include flat to shared, shared to flat, automatic to automatic,
+automatic to compact and compact to an explicit padded budget. Sixteen colliding
 makers fill the source. The suffix tests a duplicate beyond a hole,
 wraparound, slot reuse, a sweep with a residual and empty spans. Separate
 checks cover maximum capacity, the 33rd home bit, bucket hint fallback
 and a dense window ending at `2^128 - 1`. Fault controls include a missing
 maker after emission, cyclic FIFO and leaf links, lost leaf endpoints,
-stale hints, invalid slot releases, counter overflow and missing hash lanes.
+stale hints, invalid slot releases, counter overflow, missing hash lanes,
+a lost partial-block bit and a free mask hiding a live order.
 
 The [structure exporter](../tests/lean_storage.cpp) and
-[structure oracle](../lean/StorageCheck.lean) compare **14,929 observations
-in 15 cases**, or 14,944 records including headers.
+[structure oracle](../lean/StorageCheck.lean) compare **225,167 observations
+in 36 cases**, or 225,203 records including headers.
 
 | Cases | Observations | Checks |
 |---|---:|---|
 | Four trees, B+ and B-tree with 64- and 128-bit keys | 14,448 | 14,336 operations with both extrema and live node counts, plus 112 two-way visits. Each tree reaches multiple levels, splits on a hit and contracts to empty. |
 | Linear and grouped IDs | 386 | Hashes, live and vacant positions, colliding lookups, erasure, reuse and stored maker hints. |
 | Nine bitmap widths from 0 to 16,777,217 | 95 | C++ extrema after each action. Lean also checks the changed word path and both walks against the occupied indices. |
+| 21 shared order pools | 210,238 | 122,612 acquisitions, 87,605 releases and 21 resets. The oracle derives each returned slot from its own state and the input tail. |
+
+The allocator traces cover all eight final-block lengths, physical slots
+above the live order limit, bitmap borrowing across word and layer
+boundaries, immediate and deferred reuse, and clearing before reopening.
+They include a compact 32,777-slot pool. The full book oracle also checks
+the logical results across commands.
 
 After every tree record the oracle follows both directions of the leaf
 chain. It also assigns each leaf to the arena twice, using the current and
 reversed slot order, and resolves each name against the live pool.
 
 The [job](../lean/verify.py) checks coverage and deliberately corrupts
-a node count, an endpoint, a vacant position, a maker hint and a bitmap
-extremum. Each discrepancy must fail at the modified record. On a genuine
+a node count, an endpoint, a vacant position, a maker hint, a bitmap
+extremum, a slot budget, a borrowed lane and a release count. Each
+discrepancy must fail at the modified record. On a genuine
 structure mismatch it saves `build/lean-structures.txt`. To regenerate and
 replay just this part after the [full build](lean-verification.md#reproduce),
 run the following from the repository root.
@@ -243,9 +302,23 @@ lean/.lake/build/bin/storageCheck build/structures.txt
 
 ## Revisions and checks
 
+### Shared block verification
+
+A clean [verification job](lean-verification.md#reproduce) with Lean 4.19.0
+checked 302 required theorems and audited 2,831 theorem declarations. It
+covered shared allocation, logical execution and equivalence with flat
+storage. All 11 Release tests passed.
+
+The extended structure exporter produced identical
+traces under GCC Release, GCC native, Clang 21, the sanitizer build and
+Valgrind Memcheck. Memcheck reported zero errors and zero bytes in use at
+exit.
+
+### Original phases 5 and 6
+
 The [engine baseline](https://github.com/wineway/mazesoba/tree/95bcd231962ff625d84044bff2e79e45e47421d1)
-and these verification changes have identical `include/` trees. Both phases
-use the same parameterized implementation.
+and the original verification revisions below have identical `include/`
+trees. These historical checks predate shared order blocks.
 
 | Source revision | Contents |
 |---|---|
@@ -265,7 +338,7 @@ AVX2 and AVX-512F. The toolchain was Lean 4.19.0 (`6caaee842e94`), Lake
   checked 269 required theorems and the transitive dependencies of 2,660
   theorem declarations, including generated declarations. Only `propext`,
   `Classical.choice` and `Quot.sound` are allowed. Both presets passed
-  all ten regular C++ tests and all the comparisons above.
+  all ten regular C++ tests and the comparisons available at that revision.
 - Separate runs on temporary copies of the audit rejected an added axiom,
   an indirect dependency on a foreign axiom, a placeholder proof and
   a theorem proved by native evaluation.

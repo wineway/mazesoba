@@ -71,7 +71,7 @@ theorem remove_ok (r : Rep cfg b s) (live : x ∈ (b.lane d).items)
   obtain ⟨row, lev, key, found⟩ := fetch_level r live
   obtain ⟨level, trimEq, trimmed⟩ := trim_ok r live lev key
   have both : x ∈ b.items d := List.mem_append_left _ live
-  obtain ⟨os, release, orders, _⟩ := Pool.release_ok (r.orders d) (List.mem_map_of_mem both)
+  obtain ⟨os, release, orders⟩ := OrderPool.release_ok (r.orders d) (List.mem_map_of_mem both)
   obtain ⟨ids, erase, idOK, perm, stable⟩ :=
     Id.erase_ok r.ids r.cfgOK.2.2.1 r.cfgOK.2.2.2 mem
   obtain ⟨fields, write, maintained⟩ :=

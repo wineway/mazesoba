@@ -35,16 +35,23 @@ private:
 
 using namespace mazesoba;
 
-template <class P, class Q, tree_kind Kind, id_index_kind IdIndex, bool Tuned>
+template <class P, class Q, tree_kind Kind, id_index_kind IdIndex, bool Tuned,
+          order_storage Storage = default_order_storage>
 void run() {
-    using Book = test::book<Tuned, P, Q, true, Kind, IdIndex>;
-    using Pure = test::book<Tuned, P, Q, false, Kind, IdIndex>;
+    using Book = test::book<Tuned, P, Q, true, Kind, IdIndex, 2, 3, Storage>;
+    using Pure = test::book<Tuned, P, Q, false, Kind, IdIndex, 2, 3, Storage>;
     using order = typename Book::limit_order;
     guarded_resource resource;
     constexpr std::uint32_t capacity = 10000;
+    std::size_t reservation;
     {
         Book book({capacity, {3001}, 4000}, &resource);
-        Pure restored({capacity}, &resource);
+        constexpr auto slots = Storage == order_storage::shared_blocks ? capacity : 0;
+        Pure restored({capacity, {}, 0, slots}, &resource);
+        if constexpr (Storage == order_storage::shared_blocks) {
+            CHECK(book.order_slots() == 25000 && restored.order_slots() == capacity);
+        }
+        reservation = book.memory().total();
         CHECK(book.memory().dense_index > 0 && restored.memory().dense_index == 0);
         CHECK(restored.memory().sparse_index < book.memory().sparse_index);
         CHECK(resource.bytes == book.memory().total() + restored.memory().total());
@@ -92,7 +99,7 @@ void run() {
     }
     CHECK(resource.bytes == 0);
     // A construction failure must unwind any successfully reserved pools.
-    resource.budget = capacity * 48;
+    resource.budget = reservation - 1;
     try {
         Book too_large({capacity, {3001}, 4000}, &resource);
         CHECK(false);
@@ -121,5 +128,8 @@ int main() {
     test_trees<u64, u128>();
     test_trees<u128, u64>();
     test_trees<u128, u128>();
+    run<u64, u64, tree_kind::bplus, id_index_kind::linear, false, order_storage::flat>();
+    run<u128, u128, tree_kind::btree, id_index_kind::grouped, true,
+        order_storage::exclusive_blocks>();
     std::pmr::set_default_resource(old);
 }

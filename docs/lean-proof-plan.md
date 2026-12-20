@@ -254,6 +254,7 @@ An uninstantiated interface theorem remains conditional.
 | Component | Obligation before composing the default model |
 |---|---|
 | [Pools](../include/mazesoba/detail/pool.hpp) and FIFO | Partition slots into live, free and unused. Keep `2^32 - 1` outside every valid slot range. Prove acyclic links, unique queue membership, head/tail updates, arbitrary unlink, reuse and clear. Bound live levels by live orders. |
+| [Shared order blocks](../include/mazesoba/detail/order_blocks.hpp) | Separate logical capacity and physical slots. Prove safe tail reuse, bitmap borrowing, deferred vacancies and equivalence with the flat pool for every valid budget. |
 | [Linear IDs](../include/mazesoba/detail/id_index.hpp) | Prove full-ID lookup and termination despite wraparound. Backward shifts preserve reachability. Recompute the initial bucket from the full hash when the table exceeds `2^32` buckets. Refresh a residual's vacancy after maker deletion. |
 | [B+ tree](../include/mazesoba/detail/bplus_tree.hpp) | Prove sorted live prefixes, child maxima, leaf links, split, borrow, merge, root contraction and extremum deletion. A hit may split nodes. Bound transient allocations by `floor(N/(m-1)) + 3R + 2` including root splits. |
 | [Bitmap](../include/mazesoba/detail/bitmap.hpp) and [price index](../include/mazesoba/detail/price_index.hpp) | Check the lower bound before subtraction and width before narrowing. Prove one side per shared dense cell from the strict spread. Relate summary bits to nonempty words and `pop_best` to erase followed by best across all three ranges, including zero width. |
@@ -340,7 +341,9 @@ the assumptions about intrinsic semantics and compiler lowering.
 ## Checked endpoints
 
 [Phase 5](#phase-5-refine-the-default-implementation) proves `default_book`
-for the standard hybrid B+ tree with linear IDs.
+for the standard hybrid B+ tree with linear IDs. The
+[shared block extension](lean-storage-verification.md#shared-order-blocks)
+proves the current default allocator and its equivalence with flat storage.
 [Phase 6](#phase-6-substitute-alternative-policies) uses the same simulation
 for all supported policy models. See [the two final statements](../lean/Mazesoba/Storage/History.lean)
 and the [audit](../lean/Audit.lean). Run the [verification job](lean-verification.md#reproduce)
